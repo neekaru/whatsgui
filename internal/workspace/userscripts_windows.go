@@ -266,7 +266,15 @@ func (s *userscriptStore) activePayloads() ([]profile.UserscriptPayload, error) 
 	return out, nil
 }
 
+func (s *userscriptStore) create(filename, code string) ([]Userscript, error) {
+	return s.saveInternal("", filename, code)
+}
+
 func (s *userscriptStore) save(id, code string) ([]Userscript, error) {
+	return s.saveInternal(id, "", code)
+}
+
+func (s *userscriptStore) saveInternal(id, filename, code string) ([]Userscript, error) {
 	if strings.TrimSpace(code) == "" {
 		return nil, errors.New("kode userscript tidak boleh kosong")
 	}
@@ -289,8 +297,14 @@ func (s *userscriptStore) save(id, code string) ([]Userscript, error) {
 
 	target := id
 	if target == "" {
-		meta := profile.ParseUserscriptMetadata("userscript.user.js", code)
-		target = uniqueUserscriptFilename(s.dir, slugifyUserscriptName(meta.Name)+".user.js")
+		var baseName string
+		if trimmed := strings.TrimSpace(filename); trimmed != "" {
+			baseName = normalizeImportedFilename(trimmed)
+		} else {
+			meta := profile.ParseUserscriptMetadata("userscript.user.js", code)
+			baseName = slugifyUserscriptName(meta.Name) + ".user.js"
+		}
+		target = uniqueUserscriptFilename(s.dir, baseName)
 		state[target] = true
 	} else {
 		if !validUserscriptID(target) {
@@ -569,6 +583,15 @@ func (w *Workspace) ImportUserscripts() ([]Userscript, error) {
 		return w.userscripts.list()
 	}
 	list, err := w.userscripts.importFiles(paths)
+	if err != nil {
+		return nil, err
+	}
+	return list, w.broadcastUserscripts(list)
+}
+
+// CreateUserscript creates a new userscript using the requested filename and code.
+func (w *Workspace) CreateUserscript(filename, code string) ([]Userscript, error) {
+	list, err := w.userscripts.create(filename, code)
 	if err != nil {
 		return nil, err
 	}

@@ -91,6 +91,7 @@ export interface State {
 export interface Tab {
   id: string;
   name: string;
+  icon?: string;
   /**
    * Unread is WhatsApp's aggregate of the chats with unread messages, as
    * its page title reports them. It is runtime state: loading tabs.json
@@ -171,6 +172,8 @@ export const Workspace = {
   /** ConfirmDownload accepts or cancels a pending download prompt. */
   confirmDownload: bind<[string, boolean, string, string], void>("Workspace.ConfirmDownload", (id: string, accept: boolean, dir: string, name: string) => [id, accept, dir, name]),
   create: bind<[string], State>("Workspace.Create", (name: string) => [name]),
+  /** CreateUserscript creates a new userscript using the requested filename and code. */
+  createUserscript: bind<[string, string], Userscript[]>("Workspace.CreateUserscript", (filename: string, code: string) => [filename, code]),
   /**
    * DNDActive reports whether popups are suppressed now, by the manual switch or
    * by the schedule.
@@ -244,6 +247,8 @@ export const Workspace = {
    * their sound are dropped; the unread counts keep updating.
    */
   setDND: bind<[DNDSettings], void>("Workspace.SetDND", (settings: DNDSettings) => [settings]),
+  /** SetIcon updates and persists the custom icon key for a profile tab. */
+  setIcon: bind<[string, string], State>("Workspace.SetIcon", (id: string, icon: string) => [id, icon]),
   /**
    * SetMediaDevices chooses the microphone and camera of the active profile.
    * Empty IDs mean the system default. The choice is stored in the profile, so

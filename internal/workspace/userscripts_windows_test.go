@@ -55,11 +55,11 @@ func TestUserscriptStoreLifecycle(t *testing.T) {
 		t.Fatal("audio stickers payload missing")
 	}
 
-	// Save a custom script
+	// Save a custom script with explicit filename
 	customCode := "// ==UserScript==\n// @name My Custom Script\n// @match https://web.whatsapp.com/*\n// ==/UserScript==\nconsole.log('ok');\n"
-	list, err = store.save("", customCode)
+	list, err = store.create("My Custom Script.user.js", customCode)
 	if err != nil || len(list) != 3 {
-		t.Fatalf("save custom = %+v, err = %v", list, err)
+		t.Fatalf("create custom = %+v, err = %v", list, err)
 	}
 
 	// Toggle custom script off

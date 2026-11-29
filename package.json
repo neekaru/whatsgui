@@ -11,6 +11,8 @@
     "typecheck": "svelte-check --tsconfig ./tsconfig.json"
   },
   "dependencies": {
+    "@lucide/svelte": "^1.84.0",
+    "bits-ui": "^2.22.0",
     "mygo-runtime": "^0.10.0"
   },
   "devDependencies": {

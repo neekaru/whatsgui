@@ -36,12 +36,18 @@ func TestTabPersistenceAndValidation(t *testing.T) {
 	if _, err := workspace.Rename(second.ID, "\n "); err == nil {
 		t.Fatal("nama kosong diterima")
 	}
+	if _, err := workspace.SetIcon(second.ID, "briefcase"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := workspace.SetIcon(second.ID, "bad icon!"); err == nil {
+		t.Fatal("ikon tidak valid diterima")
+	}
 	reopened, err := openWorkspace()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if reopened.data.ActiveID != second.ID || reopened.data.Tabs[1].Name != "Tim penjualan" {
-		t.Fatalf("identitas/nama/aktivasi tidak dipersist: %+v", reopened.data)
+	if reopened.data.ActiveID != second.ID || reopened.data.Tabs[1].Name != "Tim penjualan" || reopened.data.Tabs[1].Icon != "briefcase" {
+		t.Fatalf("identitas/nama/ikon/aktivasi tidak dipersist: %+v", reopened.data)
 	}
 	profileDir := workspace.profileDir(second.ID)
 	if err := os.MkdirAll(profileDir, 0o700); err != nil {

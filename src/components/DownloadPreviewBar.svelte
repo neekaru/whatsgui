@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { X } from "@lucide/svelte";
   import { fileKind, formatBytes } from "../lib/downloads";
   import type { DownloadItem } from "../lib/mygo";
 
@@ -82,9 +83,7 @@
       aria-label="Tutup preview unduhan"
       title="Tutup preview"
     >
-      <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
-        <path d="M3 3l10 10M13 3l-10 10" />
-      </svg>
+      <X size={13} strokeWidth={2} />
     </button>
   </div>
 </section>

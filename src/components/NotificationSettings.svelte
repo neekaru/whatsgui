@@ -1,5 +1,7 @@
 <script lang="ts">
   import { onMount } from "svelte";
+  import { Select, Switch } from "bits-ui";
+  import { Check, ChevronDown, Play, Square, Trash, Upload, Volume2 } from "@lucide/svelte";
   import {
     Workspace,
     events,
@@ -227,182 +229,255 @@
       error = e instanceof Error ? e.message : String(e);
     }
   }
+  const SOUND_MODES = [
+    { value: "default", label: "Bawaan WhatsApp" },
+    { value: "preset", label: "Nada Aplikasi" },
+    { value: "custom", label: "File Audio…" },
+    { value: "mute", label: "Senyap" },
+  ] as const;
+
+  function modeLabel(mode: string): string {
+    return SOUND_MODES.find((m) => m.value === mode)?.label ?? "Bawaan WhatsApp";
+  }
+
+  function presetLabel(kind: SoundKind, presetId?: string): string {
+    const list = kind === "call" ? CALL_SOUND_PRESETS : MESSAGE_SOUND_PRESETS;
+    return list.find((p) => p.id === presetId)?.label ?? list[0]?.label ?? "";
+  }
 </script>
 
-<div class="notifications-panel" aria-label="Pengaturan Notifikasi">
+<div class="settings-sections" aria-label="Pengaturan Notifikasi">
   {#if settings}
-    <fieldset class="prop-group">
-      <legend class="prop-group-legend">Jangan Ganggu (DND)</legend>
-
-      <div class="prop-row">
-        <label class="prop-check">
-          <input type="checkbox" bind:checked={settings.enabled} disabled={saving} />
-          <span>Senyapkan notifikasi pop-up dan suara masuk</span>
-        </label>
-      </div>
-
-      <div class="prop-row">
-        <label class="prop-check">
-          <input type="checkbox" bind:checked={settings.scheduleEnabled} disabled={saving} />
-          <span>Jadwal otomatis harian</span>
-        </label>
-
-        {#if settings.scheduleEnabled}
-          <div class="prop-inline-times">
-            <input
-              id="dnd-start"
-              type="time"
-              class="time-input compact"
-              aria-label="Waktu mulai DND"
-              bind:value={settings.start}
-              disabled={saving}
-              required
-            />
-            <span>–</span>
-            <input
-              id="dnd-end"
-              type="time"
-              class="time-input compact"
-              aria-label="Waktu selesai DND"
-              bind:value={settings.end}
-              disabled={saving}
-              required
-            />
-          </div>
-        {/if}
-      </div>
-
-      <div class="prop-group-footer">
-        <span class="prop-hint">Angka pesan belum dibaca tetap diperbarui.</span>
-        <div class="prop-actions-right">
+    <section class="settings-section">
+      <header class="settings-section-head">
+        <div>
+          <h3 class="settings-section-title">Jangan Ganggu (DND)</h3>
+          <p class="settings-section-desc">Senyapkan notifikasi pop-up dan suara masuk. Angka belum dibaca tetap diperbarui.</p>
+        </div>
+        <div class="settings-section-actions">
           {#if saved}
-            <span class="status-badge success" role="status">Tersimpan</span>
+            <span class="status-badge success" role="status">
+              <Check size={12} strokeWidth={2.3} />
+              <span>Tersimpan</span>
+            </span>
           {/if}
-          <button class="btn btn-primary btn-classic" type="button" onclick={save} disabled={saving}>
+          <button class="btn btn-primary btn-sm" type="button" onclick={save} disabled={saving}>
             {saving ? "Menyimpan…" : "Simpan DND"}
           </button>
         </div>
-      </div>
-    </fieldset>
+      </header>
 
-    {#if sounds}
-      <fieldset class="prop-group">
-        <legend class="prop-group-legend">Suara Notifikasi &amp; Telepon</legend>
-
-        {#each channels as ch (ch.kind)}
-          {@const choice = sounds[ch.kind]}
-          <div class="sound-row">
-            <div class="sound-row-head">
-              <span class="sound-row-title">{ch.title}</span>
-              <span class="sound-row-file" title={choice.fileName || ""}>
-                {#if choice.mode === "custom" && choice.fileName}
-                  {choice.fileName}
-                {:else if choice.mode === "mute"}
-                  Disenyapkan
-                {:else if choice.mode === "preset"}
-                  Nada aplikasi
-                {:else}
-                  Bawaan WhatsApp
-                {/if}
-              </span>
-            </div>
-
-            <div class="sound-row-controls">
-              <select
-                id="sound-mode-{ch.kind}"
-                class="sound-select"
-                aria-label="Sumber suara {ch.title}"
-                value={choice.mode}
-                disabled={soundSaving}
-                onchange={(e) => void onModeChange(ch.kind, e.currentTarget.value)}
-              >
-                <option value="default">Bawaan WhatsApp</option>
-                <option value="preset">Nada Aplikasi</option>
-                <option value="custom">File MP3 / Audio…</option>
-                <option value="mute">Senyap (Bisukan)</option>
-              </select>
-
-              {#if choice.mode === "preset"}
-                <select
-                  id="sound-preset-{ch.kind}"
-                  class="sound-select"
-                  aria-label="Preset {ch.title}"
-                  value={choice.preset || ch.presets[0]?.id || ""}
-                  disabled={soundSaving}
-                  onchange={(e) => void onPresetChange(ch.kind, e.currentTarget.value)}
-                >
-                  {#each ch.presets as preset (preset.id)}
-                    <option value={preset.id}>{preset.label}</option>
-                  {/each}
-                </select>
-              {/if}
-
-              <button
-                class="btn btn-secondary btn-classic"
-                type="button"
-                disabled={soundSaving}
-                onclick={() => void chooseCustomSound(ch.kind)}
-              >
-                {choice.fileName ? "Ganti MP3…" : "Pilih MP3…"}
-              </button>
-
-              {#if choice.fileName}
-                <button
-                  class="btn btn-secondary btn-classic"
-                  type="button"
-                  disabled={soundSaving}
-                  onclick={() => void clearCustomSound(ch.kind)}
-                >
-                  Hapus
-                </button>
-              {/if}
-
-              {#if choice.mode === "preset" || choice.mode === "custom"}
-                <div class="sound-volume-inline">
-                  <input
-                    id="sound-vol-{ch.kind}"
-                    type="range"
-                    min="10"
-                    max="100"
-                    step="5"
-                    aria-label="Volume {ch.title}"
-                    value={choice.volume}
-                    disabled={soundSaving}
-                    oninput={(e) => {
-                      const val = Number(e.currentTarget.value);
-                      if (sounds) {
-                        sounds = { ...sounds, [ch.kind]: { ...sounds[ch.kind], volume: val } };
-                      }
-                      if (previewAudio && playingKind === ch.kind) {
-                        previewAudio.volume = val / 100;
-                      }
-                    }}
-                    onchange={(e) => void onVolumeCommit(ch.kind, Number(e.currentTarget.value))}
-                  />
-                  <span>{choice.volume}%</span>
-                  <button
-                    class="btn btn-secondary btn-classic"
-                    type="button"
-                    disabled={soundSaving || (choice.mode === "custom" && !choice.fileName)}
-                    onclick={() => void togglePreview(ch.kind, choice)}
-                  >
-                    {playingKind === ch.kind ? "Stop" : "Uji"}
-                  </button>
-                </div>
-              {/if}
-            </div>
+      <div class="setting-list">
+        <div class="setting-item">
+          <div class="setting-item-info">
+            <span class="setting-item-label">Aktifkan Jangan Ganggu</span>
+            <p class="setting-item-desc">Blokir semua pop-up dan suara notifikasi sementara.</p>
           </div>
-        {/each}
+          <Switch.Root
+            class="bits-switch"
+            bind:checked={settings.enabled}
+            disabled={saving}
+            aria-label="Aktifkan Jangan Ganggu"
+          >
+            <Switch.Thumb class="bits-switch-thumb" />
+          </Switch.Root>
+        </div>
 
-        <div class="prop-group-footer">
-          <span class="prop-hint">Mendukung MP3, WAV, OGG, M4A, FLAC (maks. 7 MB).</span>
-          <div class="prop-actions-right">
-            {#if soundSaved}
-              <span class="status-badge success" role="status">Diterapkan</span>
+        <div class="setting-item">
+          <div class="setting-item-info">
+            <span class="setting-item-label">Jadwal otomatis harian</span>
+            <p class="setting-item-desc">Aktifkan DND otomatis di rentang jam tertentu.</p>
+          </div>
+          <div class="setting-item-control">
+            {#if settings.scheduleEnabled}
+              <div class="prop-inline-times">
+                <input
+                  id="dnd-start"
+                  type="time"
+                  class="time-input compact"
+                  aria-label="Waktu mulai DND"
+                  bind:value={settings.start}
+                  disabled={saving}
+                  required
+                />
+                <span>–</span>
+                <input
+                  id="dnd-end"
+                  type="time"
+                  class="time-input compact"
+                  aria-label="Waktu selesai DND"
+                  bind:value={settings.end}
+                  disabled={saving}
+                  required
+                />
+              </div>
             {/if}
+            <Switch.Root
+              class="bits-switch"
+              bind:checked={settings.scheduleEnabled}
+              disabled={saving}
+              aria-label="Jadwal otomatis harian"
+            >
+              <Switch.Thumb class="bits-switch-thumb" />
+            </Switch.Root>
           </div>
         </div>
-      </fieldset>
+      </div>
+    </section>
+
+    {#if sounds}
+      <section class="settings-section">
+        <header class="settings-section-head">
+          <div>
+            <h3 class="settings-section-title">Suara Notifikasi &amp; Telepon</h3>
+            <p class="settings-section-desc">Mendukung berkas MP3, WAV, OGG, M4A, dan FLAC (maks. 7 MB).</p>
+          </div>
+          {#if soundSaved}
+            <span class="status-badge success" role="status">
+              <Check size={12} strokeWidth={2.3} />
+              <span>Diterapkan</span>
+            </span>
+          {/if}
+        </header>
+
+        <div class="setting-list">
+          {#each channels as ch (ch.kind)}
+            {@const choice = sounds[ch.kind]}
+            <div class="sound-row">
+              <div class="sound-row-head">
+                <span class="sound-row-title">{ch.title}</span>
+                <span class="sound-row-file" title={choice.fileName || ""}>
+                  {#if choice.mode === "custom" && choice.fileName}
+                    {choice.fileName}
+                  {:else if choice.mode === "mute"}
+                    Disenyapkan
+                  {:else if choice.mode === "preset"}
+                    Nada aplikasi
+                  {:else}
+                    Bawaan WhatsApp
+                  {/if}
+                </span>
+              </div>
+
+              <div class="sound-row-controls">
+                <Select.Root
+                  type="single"
+                  value={choice.mode}
+                  disabled={soundSaving}
+                  onValueChange={(value) => { if (value) void onModeChange(ch.kind, value); }}
+                >
+                  <Select.Trigger class="bits-select-trigger compact" aria-label="Sumber suara {ch.title}">
+                    <span class="bits-select-value">{modeLabel(choice.mode)}</span>
+                    <ChevronDown size={13} class="bits-select-chevron" />
+                  </Select.Trigger>
+                  <Select.Portal>
+                    <Select.Content class="bits-select-content" sideOffset={4}>
+                      {#each SOUND_MODES as mode (mode.value)}
+                        <Select.Item class="bits-select-item" value={mode.value} label={mode.label}>
+                          {#snippet children({ selected })}
+                            <span>{mode.label}</span>
+                            {#if selected}<Check size={13} />{/if}
+                          {/snippet}
+                        </Select.Item>
+                      {/each}
+                    </Select.Content>
+                  </Select.Portal>
+                </Select.Root>
+
+                {#if choice.mode === "preset"}
+                  <Select.Root
+                    type="single"
+                    value={choice.preset || ch.presets[0]?.id || ""}
+                    disabled={soundSaving}
+                    onValueChange={(value) => { if (value) void onPresetChange(ch.kind, value); }}
+                  >
+                    <Select.Trigger class="bits-select-trigger compact" aria-label="Preset {ch.title}">
+                      <span class="bits-select-value">{presetLabel(ch.kind, choice.preset)}</span>
+                      <ChevronDown size={13} class="bits-select-chevron" />
+                    </Select.Trigger>
+                    <Select.Portal>
+                      <Select.Content class="bits-select-content" sideOffset={4}>
+                        {#each ch.presets as preset (preset.id)}
+                          <Select.Item class="bits-select-item" value={preset.id} label={preset.label}>
+                            {#snippet children({ selected })}
+                              <span>{preset.label}</span>
+                              {#if selected}<Check size={13} />{/if}
+                            {/snippet}
+                          </Select.Item>
+                        {/each}
+                      </Select.Content>
+                    </Select.Portal>
+                  </Select.Root>
+                {/if}
+
+                <button
+                  class="btn btn-secondary btn-xs"
+                  type="button"
+                  disabled={soundSaving}
+                  onclick={() => void chooseCustomSound(ch.kind)}
+                >
+                  <Upload size={12} />
+                  <span>{choice.fileName ? "Ganti Audio" : "Pilih Audio"}</span>
+                </button>
+
+                {#if choice.fileName}
+                  <button
+                    class="btn btn-secondary btn-icon-only"
+                    type="button"
+                    disabled={soundSaving}
+                    onclick={() => void clearCustomSound(ch.kind)}
+                    title="Hapus file audio kustom"
+                    aria-label="Hapus file audio kustom"
+                  >
+                    <Trash size={14} strokeWidth={1.9} />
+                  </button>
+                {/if}
+
+                {#if choice.mode === "preset" || choice.mode === "custom"}
+                  <div class="sound-volume-inline">
+                    <Volume2 size={14} aria-hidden="true" />
+                    <input
+                      id="sound-vol-{ch.kind}"
+                      type="range"
+                      min="10"
+                      max="100"
+                      step="5"
+                      aria-label="Volume {ch.title}"
+                      value={choice.volume}
+                      disabled={soundSaving}
+                      oninput={(e) => {
+                        const val = Number(e.currentTarget.value);
+                        if (sounds) {
+                          sounds = { ...sounds, [ch.kind]: { ...sounds[ch.kind], volume: val } };
+                        }
+                        if (previewAudio && playingKind === ch.kind) {
+                          previewAudio.volume = val / 100;
+                        }
+                      }}
+                      onchange={(e) => void onVolumeCommit(ch.kind, Number(e.currentTarget.value))}
+                    />
+                    <span>{choice.volume}%</span>
+                    <button
+                      class="btn btn-secondary btn-icon-only"
+                      type="button"
+                      disabled={soundSaving || (choice.mode === "custom" && !choice.fileName)}
+                      onclick={() => void togglePreview(ch.kind, choice)}
+                      title={playingKind === ch.kind ? "Hentikan pratinjau" : "Uji suara"}
+                      aria-label={playingKind === ch.kind ? "Hentikan pratinjau" : "Uji suara"}
+                    >
+                      {#if playingKind === ch.kind}
+                        <Square size={13} strokeWidth={2} />
+                      {:else}
+                        <Play size={13} strokeWidth={2} />
+                      {/if}
+                    </button>
+                  </div>
+                {/if}
+              </div>
+            </div>
+          {/each}
+        </div>
+      </section>
     {/if}
   {:else if !error}
     <div class="loading-state">

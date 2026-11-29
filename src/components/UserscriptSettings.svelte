@@ -1,6 +1,9 @@
 <script lang="ts">
   import { onMount } from "svelte";
+  import { Switch } from "bits-ui";
+  import { Check, CodeXml, FolderOpen, Pencil, Plus, RefreshCw, RotateCw, Trash, Upload } from "@lucide/svelte";
   import { Workspace, events, type Userscript } from "../lib/mygo";
+  import UserscriptEditor from "./UserscriptEditor.svelte";
 
   interface Props {
     hasActiveProfile: boolean;
@@ -30,6 +33,7 @@
   let status = $state("");
   let needsReload = $state(false);
   let editingId = $state<string | null>(null);
+  let editingFilename = $state("");
   let editorCode = $state("");
 
   const reason = (e: unknown) => (e instanceof Error ? e.message : String(e));
@@ -82,6 +86,7 @@
     error = "";
     status = "";
     editingId = "";
+    editingFilename = "skrip-baru.user.js";
     editorCode = TEMPLATE;
   }
 
@@ -89,22 +94,33 @@
     error = "";
     status = "";
     editingId = script.id;
+    editingFilename = script.id;
     editorCode = script.code;
   }
 
   function cancelEdit() {
     editingId = null;
+    editingFilename = "";
     editorCode = "";
     error = "";
   }
 
-  async function saveEditor(e: SubmitEvent) {
-    e.preventDefault();
+  async function saveEditor(e?: SubmitEvent) {
+    e?.preventDefault();
     if (editingId === null) return;
     const isUpdate = editingId !== "";
+    const targetId = editingId;
+    const filename = editingFilename.trim();
+    if (!isUpdate && !filename) {
+      error = "Nama berkas userscript tidak boleh kosong.";
+      return;
+    }
     await runAction(async () => {
-      scripts = await Workspace.saveUserscript(editingId!, editorCode);
+      scripts = isUpdate
+        ? await Workspace.saveUserscript(targetId, editorCode)
+        : await Workspace.createUserscript(filename, editorCode);
       editingId = null;
+      editingFilename = "";
       editorCode = "";
       if (isUpdate) needsReload = true;
       showStatus("Userscript berhasil disimpan & diterapkan.");
@@ -169,31 +185,25 @@
   }
 </script>
 
-<div class="userscripts-panel" aria-label="Pengaturan Userscript">
+<div class="settings-sections" aria-label="Pengaturan Userscript">
   <div class="userscripts-toolbar">
     <div class="userscripts-actions-left">
-      <button class="btn btn-primary" type="button" onclick={importFiles} disabled={busy}>
-        <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <path d="M8 10V2M4.5 5.5L8 2l3.5 3.5M2.5 13h11"/>
-        </svg>
+      <button class="btn btn-primary btn-xs" type="button" onclick={importFiles} disabled={busy}>
+        <Upload size={13} />
         <span>Impor (.user.js)</span>
       </button>
-      <button class="btn btn-secondary" type="button" onclick={startCreate} disabled={busy}>
-        <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true">
-          <path d="M8 2.5v11M2.5 8h11"/>
-        </svg>
+      <button class="btn btn-secondary btn-xs" type="button" onclick={startCreate} disabled={busy}>
+        <Plus size={13} />
         <span>Buat Skrip</span>
       </button>
     </div>
 
     <div class="userscripts-actions-right">
-      <button class="btn btn-secondary" type="button" onclick={openFolder} disabled={busy} title="Buka folder userscript di Explorer">
-        <span>Buka Folder</span>
+      <button class="btn btn-secondary btn-icon-only" type="button" onclick={openFolder} disabled={busy} title="Buka folder userscript di Explorer" aria-label="Buka folder userscript">
+        <FolderOpen size={15} strokeWidth={1.9} />
       </button>
-      <button class="btn btn-secondary" type="button" onclick={() => void refresh()} disabled={busy} aria-label="Muat ulang daftar userscript" title="Muat ulang daftar">
-        <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <path d="M2.5 8a5.5 5.5 0 0 1 9.3-3.9L14 6.5M14 2v4.5H9.5M13.5 8a5.5 5.5 0 0 1-9.3 3.9L2 9.5M2 14v-4.5h4.5"/>
-        </svg>
+      <button class="btn btn-secondary btn-icon-only" type="button" onclick={() => void refresh()} disabled={busy} aria-label="Muat ulang daftar userscript" title="Muat ulang daftar">
+        <RefreshCw size={15} strokeWidth={1.9} />
       </button>
     </div>
   </div>
@@ -205,26 +215,52 @@
   {/if}
 
   {#if editingId !== null}
-    <form class="prop-group" onsubmit={saveEditor}>
-      <div class="prop-row-info">
-        <span class="prop-row-label">{editingId === "" ? "Buat Userscript Baru" : `Edit ${editingId}`}</span>
-        <p class="prop-row-desc">Mendukung header <code>// ==UserScript==</code> (<code>@name</code>, <code>@description</code>, <code>@version</code>, <code>@match</code>).</p>
+    <form class="settings-section userscript-editor-card" onsubmit={saveEditor}>
+      <div class="userscript-editor-header">
+        <div class="userscript-editor-title-group">
+          <CodeXml size={15} strokeWidth={2} />
+          <h3 class="settings-section-title">{editingId === "" ? "Buat Userscript Baru" : "Edit Userscript"}</h3>
+        </div>
+        <span class="userscript-editor-shortcut">Ctrl+S untuk simpan</span>
       </div>
-      <textarea
-        class="userscript-code-input"
+
+      <div class="userscript-filename-row">
+        <label for="userscript-filename-input" class="form-label">Nama Berkas</label>
+        {#if editingId === ""}
+          <div class="userscript-filename-field">
+            <input
+              id="userscript-filename-input"
+              class="modal-input userscript-filename-input"
+              bind:value={editingFilename}
+              placeholder="nama-skrip.user.js"
+              maxlength="80"
+              spellcheck="false"
+              autocomplete="off"
+              disabled={busy}
+              required
+            />
+            <span class="prop-hint">Otomatis dinormalisasi ke <code>.user.js</code> / <code>.js</code></span>
+          </div>
+        {:else}
+          <div class="userscript-filename-readonly">
+            <code>{editingId}</code>
+          </div>
+        {/if}
+      </div>
+
+      <UserscriptEditor
         bind:value={editorCode}
-        rows="11"
-        spellcheck="false"
         disabled={busy}
-        aria-label="Kode userscript JavaScript"
-        required
-      ></textarea>
-      <div class="prop-group-footer">
+        onSave={() => void saveEditor()}
+      />
+
+      <div class="settings-editor-footer">
+        <span class="prop-hint">Mendukung header <code>// ==UserScript==</code> (<code>@name</code>, <code>@version</code>, <code>@match</code>).</span>
         <div class="prop-actions-right">
-          <button class="btn btn-secondary" type="button" onclick={cancelEdit} disabled={busy}>
+          <button class="btn btn-secondary btn-sm" type="button" onclick={cancelEdit} disabled={busy}>
             Batal
           </button>
-          <button class="btn btn-primary" type="submit" disabled={busy}>
+          <button class="btn btn-primary btn-sm" type="submit" disabled={busy}>
             {busy ? "Menyimpan…" : "Simpan & Terapkan"}
           </button>
         </div>
@@ -235,38 +271,41 @@
       <p>Memuat daftar userscript…</p>
     </div>
   {:else if scripts.length === 0}
-    <fieldset class="prop-group">
-      <legend class="prop-group-legend">Belum Ada Userscript</legend>
-      <p class="prop-hint">
-        Tambahkan skrip JavaScript kustom untuk halaman WhatsApp Web (<code>https://web.whatsapp.com/*</code>) lewat impor berkas <code>.user.js</code>, tulis baru, atau pasang contoh bawaan.
-      </p>
-      <div class="prop-group-footer">
-        <div class="prop-actions-right">
-          <button class="btn btn-primary" type="button" onclick={() => void installExample("wa-audio-stickers.user.js", "Stiker Audio")} disabled={busy}>
-            Pasang Contoh: Stiker Audio
-          </button>
-          <button class="btn btn-secondary" type="button" onclick={() => void installExample("privacy-blur-toggle.user.js", "Privacy Blur")} disabled={busy}>
-            Pasang Contoh: Privacy Blur
-          </button>
+    <section class="settings-section">
+      <div class="settings-section-head">
+        <div>
+          <h3 class="settings-section-title">Belum Ada Userscript</h3>
+          <p class="settings-section-desc">
+            Tambahkan skrip kustom untuk <code>https://web.whatsapp.com/*</code> lewat impor berkas, editor, atau pasang contoh bawaan.
+          </p>
         </div>
       </div>
-    </fieldset>
+      <div class="settings-inline-actions">
+        <button class="btn btn-primary btn-xs" type="button" onclick={() => void installExample("wa-audio-stickers.user.js", "Stiker Audio")} disabled={busy}>
+          Pasang Contoh: Stiker Audio
+        </button>
+        <button class="btn btn-secondary btn-xs" type="button" onclick={() => void installExample("privacy-blur-toggle.user.js", "Privacy Blur")} disabled={busy}>
+          Pasang Contoh: Privacy Blur
+        </button>
+      </div>
+    </section>
   {:else}
     <div class="userscripts-list">
       {#each scripts as script (script.id)}
         <div class="userscript-row">
+          <Switch.Root
+            class="bits-switch"
+            checked={script.enabled}
+            disabled={busy}
+            aria-label={`Aktifkan ${script.name}`}
+            onCheckedChange={(checked) => void toggleScript(script, checked)}
+          >
+            <Switch.Thumb class="bits-switch-thumb" />
+          </Switch.Root>
+
           <div class="userscript-info">
             <div class="userscript-title-row">
-              <label class="prop-check">
-                <input
-                  type="checkbox"
-                  checked={script.enabled}
-                  disabled={busy}
-                  aria-label={`Aktifkan ${script.name}`}
-                  onchange={(e) => void toggleScript(script, e.currentTarget.checked)}
-                />
-                <span class="userscript-name">{script.name}</span>
-              </label>
+              <span class="userscript-name">{script.name}</span>
               {#if script.version}
                 <span class="userscript-badge">v{script.version}</span>
               {/if}
@@ -286,11 +325,11 @@
           </div>
 
           <div class="userscript-controls">
-            <button class="btn btn-secondary btn-xs" type="button" onclick={() => startEdit(script)} disabled={busy}>
-              Edit
+            <button class="btn btn-secondary btn-icon-only" type="button" onclick={() => startEdit(script)} disabled={busy} title="Edit skrip" aria-label={`Edit ${script.name}`}>
+              <Pencil size={14} strokeWidth={1.9} />
             </button>
-            <button class="btn btn-secondary btn-xs userscript-delete-btn" type="button" onclick={() => void removeScript(script)} disabled={busy}>
-              Hapus
+            <button class="btn btn-secondary btn-icon-only userscript-delete-btn" type="button" onclick={() => void removeScript(script)} disabled={busy} title="Hapus skrip" aria-label={`Hapus ${script.name}`}>
+              <Trash size={14} strokeWidth={1.9} />
             </button>
           </div>
         </div>
@@ -298,7 +337,7 @@
     </div>
 
     <div class="userscripts-example-bar">
-      <span>Contoh bawaan (pasang / perbarui):</span>
+      <span>Contoh bawaan:</span>
       <div class="userscripts-actions-right">
         <button class="btn btn-secondary btn-xs" type="button" onclick={() => void installExample("wa-audio-stickers.user.js", "Stiker Audio")} disabled={busy}>
           {scripts.some((s) => s.id === "wa-audio-stickers.user.js") ? "Perbarui Stiker Audio" : "Stiker Audio"}
@@ -312,15 +351,17 @@
 
   {#if needsReload && hasActiveProfile}
     <div class="info-alert userscripts-reload-alert">
-      <p>Skrip yang baru dimatikan, diubah, atau dihapus akan bersih sepenuhnya setelah tab aktif dimuat ulang.</p>
+      <p>Muat ulang tab aktif agar perubahan skrip bersih sepenuhnya.</p>
       <button class="btn btn-secondary btn-xs" type="button" onclick={reloadActiveTab} disabled={busy}>
-        Muat Ulang Tab
+        <RotateCw size={12} />
+        <span>Muat Ulang</span>
       </button>
     </div>
   {/if}
 
   {#if status}
     <div class="status-badge success" role="status">
+      <Check size={12} strokeWidth={2.3} />
       <span>{status}</span>
     </div>
   {/if}

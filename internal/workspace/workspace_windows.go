@@ -29,6 +29,7 @@ import (
 type Tab struct {
 	ID   string `json:"id"`
 	Name string `json:"name"`
+	Icon string `json:"icon,omitempty"`
 	// Unread is WhatsApp's aggregate of the chats with unread messages, as
 	// its page title reports them. It is runtime state: loading tabs.json
 	// clears it, so a count from the last run never shows.
@@ -223,6 +224,19 @@ func cleanName(name string) (string, error) {
 	return name, nil
 }
 
+func cleanIcon(icon string) (string, error) {
+	icon = strings.TrimSpace(strings.ToLower(icon))
+	if len(icon) > 40 {
+		return "", errors.New("nama ikon profil terlalu panjang")
+	}
+	for _, r := range icon {
+		if !((r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '-') {
+			return "", errors.New("nama ikon profil tidak valid")
+		}
+	}
+	return icon, nil
+}
+
 func (w *Workspace) save(state State) error {
 	data, err := json.MarshalIndent(storedState{State: state, DeletedIDs: w.deletedIDs}, "", "  ")
 	if err != nil {
@@ -328,6 +342,27 @@ func (w *Workspace) Rename(id, name string) (State, error) {
 	}
 	state := w.snapshot()
 	state.Tabs[i].Name = name
+	if err := w.save(state); err != nil {
+		return State{}, err
+	}
+	w.data = state
+	return w.snapshot(), nil
+}
+
+// SetIcon updates and persists the custom icon key for a profile tab.
+func (w *Workspace) SetIcon(id, icon string) (State, error) {
+	icon, err := cleanIcon(icon)
+	if err != nil {
+		return State{}, err
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	i := w.index(id)
+	if i < 0 {
+		return State{}, errors.New("tab tidak ditemukan")
+	}
+	state := w.snapshot()
+	state.Tabs[i].Icon = icon
 	if err := w.save(state); err != nil {
 		return State{}, err
 	}

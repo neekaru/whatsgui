@@ -2,17 +2,45 @@
   import { onMount, tick } from "svelte";
   import { on } from "svelte/events";
   import { currentWindow } from "mygo-runtime";
+  import { Dialog, RadioGroup, Select, Separator, Tabs } from "bits-ui";
+  import {
+    Bell,
+    Check,
+    ChevronDown,
+    CircleCheck,
+    CodeXml,
+    Download,
+    Info,
+    Mic,
+    Minimize2,
+    Minus,
+    Monitor,
+    Moon,
+    Palette,
+    Pencil,
+    Plus,
+    Power,
+    RefreshCw,
+    Settings,
+    Square,
+    Sun,
+    Trash,
+    Wrench,
+    X,
+  } from "@lucide/svelte";
   import { Workspace, events, type State, type MediaSettings, type DownloadItem, type DownloadPrompt, type UpdateInfo, type UpdateProgress } from "./lib/mygo";
   import { fileKind, joinPath } from "./lib/downloads";
+  import { PROFILE_ICONS } from "./lib/profileIcons";
+  import ProfileIcon from "./components/ProfileIcon.svelte";
   import NotificationSettings from "./components/NotificationSettings.svelte";
   import UserscriptSettings from "./components/UserscriptSettings.svelte";
   import DownloadConfirmModal from "./components/DownloadConfirmModal.svelte";
   import DownloadsModal from "./components/DownloadsModal.svelte";
   import DownloadPreviewBar from "./components/DownloadPreviewBar.svelte";
 
-  type Pending = "startup" | "create" | "rename" | "remove" | "activate" | "reload" | "cache" | "devices" | "devtools";
+  type Pending = "startup" | "create" | "rename" | "icon" | "remove" | "activate" | "reload" | "cache" | "devices" | "devtools";
   type Form = "none" | "create" | "rename" | "delete";
-  type SettingsTab = "appearance" | "devices" | "notifications" | "userscripts" | "maintenance";
+  type SettingsTab = "appearance" | "devices" | "notifications" | "maintenance";
 
   let model = $state<State>({ tabs: [], activeId: "" });
   let loading = $state(true);
@@ -20,7 +48,10 @@
   let error = $state("");
   let form = $state<Form>("none");
   let name = $state("");
+  let formIcon = $state("message");
   let target = $state<string | null>(null);
+  let iconPickerOpen = $state(false);
+  let userscriptsOpen = $state(false);
   let maximized = $state(false);
   let settingsOpen = $state(false);
   let settingsTab = $state<SettingsTab>("appearance");
@@ -49,7 +80,7 @@
   let updateProgress = $state<UpdateProgress | null>(null);
 
   let view = $state<HTMLElement>();
-  let tablist = $state<HTMLElement>();
+  let tablist = $state<HTMLDivElement | null>(null);
   let nameField = $state<HTMLInputElement>();
   let promptNameField = $state<HTMLInputElement>();
   let createButton = $state<HTMLButtonElement>();
@@ -57,7 +88,6 @@
   const busy = $derived(pending !== null);
   const active = $derived(model.tabs.find((tab) => tab.id === model.activeId) ?? null);
   const targetTab = $derived(model.tabs.find((tab) => tab.id === target) ?? null);
-  const focusId = $derived(active?.id ?? model.tabs[0]?.id ?? "");
   const currentPrompt = $derived(downloadPrompts[0] ?? null);
   const activeDownloadCount = $derived(downloads.filter((item) => item.state === "active").length);
   const latestDownload = $derived(downloads[0] ?? null);
@@ -69,7 +99,17 @@
     }
     return joinPath(promptDir, trimmed);
   });
-  const isModalOpen = $derived(settingsOpen || form !== "none" || downloadsOpen || currentPrompt !== null);
+  const isModalOpen = $derived(settingsOpen || userscriptsOpen || form !== "none" || iconPickerOpen || downloadsOpen || currentPrompt !== null);
+  const selectedAudioLabel = $derived.by(() => {
+    if (!audioId) return "Default sistem Windows";
+    const found = devices?.audio.find((d) => d.id === audioId);
+    return found ? (found.label || `Mikrofon (${found.id.slice(0, 8)}…)`) : "Perangkat tersimpan tidak tersedia";
+  });
+  const selectedVideoLabel = $derived.by(() => {
+    if (!videoId) return "Default sistem Windows";
+    const found = devices?.video.find((d) => d.id === videoId);
+    return found ? (found.label || `Kamera (${found.id.slice(0, 8)}…)`) : "Perangkat tersimpan tidak tersedia";
+  });
 
   const reason = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
@@ -194,17 +234,19 @@
     }
   }
 
-  function openForm(next: Form, id: string | null = null, value = "") {
+  function openForm(next: Form, id: string | null = null, value = "", icon = "message") {
     error = "";
     form = next;
     target = id;
     name = value;
+    formIcon = icon || "message";
   }
 
   async function closeForm() {
     form = "none";
     target = null;
     name = "";
+    formIcon = "message";
     await tick();
     const buttons = tablist?.querySelectorAll<HTMLButtonElement>('[role="tab"]');
     const index = model.tabs.findIndex((tab) => tab.id === model.activeId);
@@ -220,7 +262,14 @@
       return;
     }
     if (form === "create") {
-      const next = await run("create", () => Workspace.create(value));
+      const iconChoice = formIcon;
+      const next = await run("create", async () => {
+        const created = await Workspace.create(value);
+        if (iconChoice && iconChoice !== "message" && created.activeId) {
+          return Workspace.setIcon(created.activeId, iconChoice);
+        }
+        return created;
+      });
       if (next) {
         model = next;
         await closeForm();
@@ -228,11 +277,29 @@
     } else if (form === "rename") {
       const id = target;
       if (!id) return;
-      const next = await run("rename", () => Workspace.rename(id, value));
+      const iconChoice = formIcon;
+      const prevIcon = targetTab?.icon || "message";
+      const next = await run("rename", async () => {
+        const renamed = await Workspace.rename(id, value);
+        if (iconChoice !== prevIcon) {
+          return Workspace.setIcon(id, iconChoice);
+        }
+        return renamed;
+      });
       if (next) {
         model = next;
         await closeForm();
       }
+    }
+  }
+
+  async function chooseProfileIcon(id: string, icon: string, closeModal = false) {
+    if (busy) return;
+    const next = await run("icon", () => Workspace.setIcon(id, icon));
+    if (next) {
+      model = next;
+      if (settingsOpen) settingsMessage = "Ikon profil diperbarui.";
+      if (closeModal) iconPickerOpen = false;
     }
   }
 
@@ -459,25 +526,10 @@
     e.preventDefault();
   }
 
-  // Wheel must stay cancellable so vertical wheel scrolls the strip; svelte's
-  // declarative onwheel leaves passive unspecified, register it explicitly.
+  // Wheel must stay cancellable so vertical wheel scrolls the strip; register
+  // it as a Svelte 5 attachment with passive: false.
   function tabsWheel(node: HTMLElement) {
-    return { destroy: on(node, "wheel", onTabsWheel, { passive: false }) };
-  }
-
-  function onTabKey(e: KeyboardEvent, index: number) {
-    const count = model.tabs.length;
-    let next = -1;
-    if (e.key === "ArrowRight") next = (index + 1) % count;
-    else if (e.key === "ArrowLeft") next = (index - 1 + count) % count;
-    else if (e.key === "Home") next = 0;
-    else if (e.key === "End") next = count - 1;
-    if (next < 0) return;
-    e.preventDefault();
-    const tab = model.tabs[next];
-    if (!tab) return;
-    focusTab(next);
-    void activate(tab.id);
+    return on(node, "wheel", onTabsWheel, { passive: false });
   }
 
   onMount(() => {
@@ -489,7 +541,9 @@
         form = "none";
         target = null;
         name = "";
+        formIcon = "message";
       }
+      if (!active) iconPickerOpen = false;
       downloadPrompts = downloadPrompts.filter((prompt) =>
         next.tabs.some((tab) => tab.id === prompt.profileId),
       );
@@ -521,24 +575,6 @@
         error = prog.error;
       }
     });
-    const onEscape = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        if (currentPrompt !== null) {
-          e.preventDefault();
-          void replyDownloadPrompt(false);
-        } else if (form !== "none") {
-          e.preventDefault();
-          void closeForm();
-        } else if (downloadsOpen) {
-          e.preventDefault();
-          downloadsOpen = false;
-        } else if (settingsOpen) {
-          e.preventDefault();
-          settingsOpen = false;
-        }
-      }
-    };
-    window.addEventListener("keydown", onEscape);
 
     const onResize = () => void syncMaximized();
     window.addEventListener("resize", onResize);
@@ -572,7 +608,6 @@
       offDownloadPrompt();
       offUpdateAvailable();
       offUpdateProgress();
-      window.removeEventListener("keydown", onEscape);
       window.removeEventListener("resize", onResize);
     };
   });
@@ -581,28 +616,33 @@
 <div class="app">
   <!-- Titlebar Tabs and Window Captions -->
   <header class="titlebar">
-    <div class="tabs" role="tablist" aria-label="Profil WhatsApp" bind:this={tablist} use:tabsWheel>
-      {#each model.tabs as tab, index (tab.id)}
-        <button
-          type="button"
-          role="tab"
-          id={`tab-${tab.id}`}
-          class="tab"
-          title={tab.name}
-          aria-label={tab.unread > 0 ? `${tab.name}, ${tab.unread} belum dibaca` : tab.name}
-          aria-selected={tab.id === model.activeId}
-          aria-controls="profile-view"
-          tabindex={tab.id === focusId ? 0 : -1}
-          onclick={() => activate(tab.id)}
-          onkeydown={(e) => onTabKey(e, index)}
-        >
-          <span class="tab-label">{tab.name}</span>
-          {#if tab.unread > 0}
-            <span class="tab-count" aria-hidden="true">{tab.unread > 99 ? "99+" : tab.unread}</span>
-          {/if}
-        </button>
-      {/each}
-    </div>
+    <Tabs.Root
+      value={model.activeId}
+      onValueChange={(id) => {
+        if (id) void activate(id);
+      }}
+      activationMode="automatic"
+      class="tabs-root"
+    >
+      <Tabs.List class="tabs" aria-label="Profil WhatsApp" bind:ref={tablist} {@attach tabsWheel}>
+        {#each model.tabs as tab (tab.id)}
+          <Tabs.Trigger
+            value={tab.id}
+            id={`tab-${tab.id}`}
+            class="tab"
+            title={tab.name}
+            aria-label={tab.unread > 0 ? `${tab.name}, ${tab.unread} belum dibaca` : tab.name}
+          >
+            <ProfileIcon icon={tab.icon} size={13} class="tab-icon" />
+            <span class="tab-label">{tab.name}</span>
+            {#if tab.unread > 0}
+              <span class="tab-count" aria-hidden="true">{tab.unread > 99 ? "99+" : tab.unread}</span>
+            {/if}
+          </Tabs.Trigger>
+        {/each}
+      </Tabs.List>
+    </Tabs.Root>
+
     <button
       type="button"
       class="tab-add"
@@ -612,9 +652,7 @@
       aria-label="Tambah Profil Baru"
       title="Tambah Profil Baru"
     >
-      <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true" focusable="false">
-        <path d="M6 1v10M1 6h10" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" />
-      </svg>
+      <Plus size={13} strokeWidth={2.1} aria-hidden="true" />
     </button>
     <div class="drag-space" aria-hidden="true"></div>
     <div class="captions">
@@ -625,9 +663,7 @@
         aria-label="Minimalkan jendela"
         title="Minimalkan"
       >
-        <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true" focusable="false">
-          <path d="M0 5.5h10" fill="none" stroke="currentColor" stroke-width="1" />
-        </svg>
+        <Minus size={12} strokeWidth={1.8} aria-hidden="true" />
       </button>
       <button
         type="button"
@@ -636,14 +672,11 @@
         aria-label={maximized ? "Pulihkan jendela" : "Maksimalkan jendela"}
         title={maximized ? "Pulihkan" : "Maksimalkan"}
       >
-        <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true" focusable="false">
-          {#if maximized}
-            <path d="M2.5 2.5v-2h7v7h-2" fill="none" stroke="currentColor" stroke-width="1" />
-            <rect x="0.5" y="2.5" width="7" height="7" fill="none" stroke="currentColor" stroke-width="1" />
-          {:else}
-            <rect x="0.5" y="0.5" width="9" height="9" fill="none" stroke="currentColor" stroke-width="1" />
-          {/if}
-        </svg>
+        {#if maximized}
+          <Minimize2 size={11} strokeWidth={1.8} aria-hidden="true" />
+        {:else}
+          <Square size={10} strokeWidth={1.8} aria-hidden="true" />
+        {/if}
       </button>
       <button
         type="button"
@@ -652,68 +685,75 @@
         aria-label="Tutup jendela"
         title="Tutup"
       >
-        <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true" focusable="false">
-          <path d="M0.5 0.5l9 9M9.5 0.5l-9 9" fill="none" stroke="currentColor" stroke-width="1" />
-        </svg>
+        <X size={13} strokeWidth={1.8} aria-hidden="true" />
       </button>
     </div>
   </header>
 
-  <!-- Classic Compact Toolbar -->
+  <!-- Profile Identity & Icon-Only Action Toolbar -->
   <div class="toolbar" aria-busy={busy}>
     <div class="profile-header">
-      <div class="profile-title-row">
-        <h1 class="profile-title" title={active?.name}>{active?.name ?? "Tidak ada profil aktif"}</h1>
-        {#if active && active.unread > 0}
+      {#if active}
+        <button
+          type="button"
+          class="profile-icon-btn"
+          disabled={busy}
+          onclick={() => {
+            error = "";
+            iconPickerOpen = true;
+          }}
+          title={`Ubah ikon profil "${active.name}"`}
+          aria-label={`Ubah ikon profil ${active.name}`}
+        >
+          <ProfileIcon icon={active.icon} size={14} strokeWidth={2} />
+        </button>
+        <h1 class="profile-title" title={active.name}>{active.name}</h1>
+        {#if active.unread > 0}
           <span class="profile-unread-pill">{active.unread} belum dibaca</span>
         {/if}
-      </div>
+      {:else}
+        <span class="profile-empty-hint">Belum ada profil aktif</span>
+      {/if}
     </div>
 
     <div class="toolbar-actions">
       {#if active}
         <div class="action-cluster">
           <button
-            class="toolbar-btn"
+            class="toolbar-btn toolbar-btn-icon"
             type="button"
             disabled={busy}
             onclick={reloadProfile}
             title="Muat ulang halaman profil (F5)"
+            aria-label="Muat ulang halaman profil"
           >
-            <svg class="t-icon {pending === 'reload' ? 'spin' : ''}" viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M2.5 8a5.5 5.5 0 0 1 9.3-3.9L14 6.5M14 2v4.5H9.5M13.5 8a5.5 5.5 0 0 1-9.3 3.9L2 9.5M2 14v-4.5h4.5"/>
-            </svg>
-            <span>{pending === "reload" ? "Memuat…" : "Muat ulang"}</span>
+            <RefreshCw size={14} strokeWidth={1.9} class="t-icon {pending === 'reload' ? 'spin' : ''}" aria-hidden="true" />
           </button>
 
           <button
-            class="toolbar-btn"
+            class="toolbar-btn toolbar-btn-icon"
             type="button"
             disabled={busy}
-            onclick={() => active && openForm("rename", active.id, active.name)}
-            title="Ubah nama profil"
+            onclick={() => active && openForm("rename", active.id, active.name, active.icon || "message")}
+            title="Ganti nama profil"
+            aria-label="Ganti nama profil"
           >
-            <svg class="t-icon" viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M11.5 2.5a1.77 1.77 0 0 1 2.5 2.5L5 14l-3.5 1 1-3.5 9-9z"/>
-            </svg>
-            <span>Ganti nama</span>
+            <Pencil size={14} strokeWidth={1.9} class="t-icon" aria-hidden="true" />
           </button>
 
           <button
-            class="toolbar-btn toolbar-btn-danger"
+            class="toolbar-btn toolbar-btn-icon toolbar-btn-danger"
             type="button"
             disabled={busy}
             onclick={() => active && openForm("delete", active.id)}
-            title="Hapus profil WhatsApp ini"
+            title="Hapus profil"
+            aria-label="Hapus profil"
           >
-            <svg class="t-icon" viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M3 4h10M6 4V2.5A1.5 1.5 0 0 1 7.5 1h1A1.5 1.5 0 0 1 10 2.5V4M12.5 4v9.5a1.5 1.5 0 0 1-1.5 1.5H5a1.5 1.5 0 0 1-1.5-1.5V4"/>
-            </svg>
-            <span>Hapus</span>
+            <Trash size={14} strokeWidth={1.9} class="t-icon" aria-hidden="true" />
           </button>
         </div>
 
-        <div class="toolbar-separator" aria-hidden="true"></div>
+        <Separator.Root orientation="vertical" class="toolbar-separator" decorative />
       {/if}
 
       <button
@@ -723,29 +763,39 @@
         aria-label="Lihat daftar unduhan"
         aria-expanded={downloadsOpen}
         onclick={openDownloadsModal}
-        title="Lihat daftar unduhan"
+        title="Daftar unduhan"
       >
-        <svg class="t-icon" viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <path d="M8 2v8M4.5 6.5L8 10l3.5-3.5M2.5 13h11"/>
-        </svg>
+        <Download size={14} strokeWidth={1.9} class="t-icon" aria-hidden="true" />
         {#if activeDownloadCount > 0}
           <span class="toolbar-count-pill">{activeDownloadCount}</span>
         {/if}
       </button>
 
       <button
-        class="toolbar-btn toolbar-btn-settings"
+        class="toolbar-btn toolbar-btn-icon"
         type="button"
         disabled={busy}
+        aria-label="Userscript"
+        aria-expanded={userscriptsOpen}
+        onclick={() => {
+          error = "";
+          userscriptsOpen = true;
+        }}
+        title="Userscript"
+      >
+        <CodeXml size={14} strokeWidth={1.9} class="t-icon" aria-hidden="true" />
+      </button>
+
+      <button
+        class="toolbar-btn toolbar-btn-icon"
+        type="button"
+        disabled={busy}
+        aria-label="Pengaturan"
         aria-expanded={settingsOpen}
         onclick={openSettings}
-        title="Buka Pengaturan"
+        title="Pengaturan"
       >
-        <svg class="t-icon gear" viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
-          <circle cx="8" cy="8" r="2.5"/>
-          <path d="M13.5 8a5.5 5.5 0 0 0-.1-1l1.4-1.1-1.2-2.1-1.7.6a5.6 5.6 0 0 0-1.7-1l-.3-1.8H7.6l-.3 1.8a5.6 5.6 0 0 0-1.7 1L3.9 3.8 2.7 5.9l1.4 1.1a5.5 5.5 0 0 0 0 2L2.7 10.1l1.2 2.1 1.7-.6a5.6 5.6 0 0 0 1.7 1l.3 1.8h2.8l.3-1.8a5.6 5.6 0 0 0 1.7-1l1.7.6 1.2-2.1-1.4-1.1c.1-.3.1-.7.1-1z"/>
-        </svg>
-        <span>Pengaturan</span>
+        <Settings size={14} strokeWidth={1.9} class="t-icon" aria-hidden="true" />
       </button>
 
       <button
@@ -755,10 +805,7 @@
         aria-label="Keluar dari aplikasi"
         title="Keluar sepenuhnya dari aplikasi"
       >
-        <svg class="t-icon" viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <path d="M8 2v5.5"/>
-          <path d="M4.6 4.2a5.5 5.5 0 1 0 6.8 0"/>
-        </svg>
+        <Power size={14} strokeWidth={1.9} class="t-icon" aria-hidden="true" />
       </button>
     </div>
   </div>
@@ -767,15 +814,11 @@
   {#if error}
     <div class="app-alert" role="alert">
       <div class="alert-icon">
-        <svg viewBox="0 0 16 16" width="14" height="14" fill="currentColor">
-          <path d="M8 1a7 7 0 1 0 0 14A7 7 0 0 0 8 1zm0 3.5a.8.8 0 0 1 .8.8v3.4a.8.8 0 1 1-1.6 0V5.3a.8.8 0 0 1 .8-.8zm0 7a1 1 0 1 1 0-2 1 1 0 0 1 0 2z"/>
-        </svg>
+        <Info size={14} strokeWidth={2} aria-hidden="true" />
       </div>
       <p class="alert-text">{error}</p>
       <button class="alert-close" type="button" onclick={() => (error = "")} aria-label="Tutup notifikasi error">
-        <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
-          <path d="M3 3l10 10M13 3l-10 10" />
-        </svg>
+        <X size={13} strokeWidth={2} aria-hidden="true" />
       </button>
     </div>
   {/if}
@@ -809,136 +852,197 @@
     </div>
   {/if}
 
-  <!-- SETTINGS MODAL -->
-  {#if settingsOpen}
-    <div
-      class="modal-backdrop"
-      role="presentation"
-      onclick={(e) => { if (e.target === e.currentTarget) settingsOpen = false; }}
-    >
-      <div
-        class="modal modal-lg"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="settings-title"
-      >
+  <!-- PROFILE ICON PICKER MODAL -->
+  <Dialog.Root bind:open={iconPickerOpen}>
+    <Dialog.Portal>
+      <Dialog.Overlay class="modal-backdrop" />
+      <Dialog.Content class="modal modal-sm" aria-labelledby="icon-picker-title">
         <div class="modal-header">
           <div class="modal-header-info">
             <div>
-              <h2 id="settings-title" class="modal-title">Pengaturan</h2>
+              <Dialog.Title id="icon-picker-title" class="modal-title">Pilih Ikon Profil</Dialog.Title>
               <p class="modal-subtitle">
                 {#if active}
-                  Profil <strong>{active.name}</strong> &amp; konfigurasi aplikasi
+                  Kustomisasi ikon untuk profil <strong>{active.name}</strong>
+                {/if}
+              </p>
+            </div>
+          </div>
+          <Dialog.Close class="modal-close-btn" type="button" aria-label="Tutup pemilih ikon" title="Tutup (Esc)">
+            <X size={14} strokeWidth={2} />
+          </Dialog.Close>
+        </div>
+
+        <div class="modal-body">
+          {#if active}
+            <div class="icon-picker-grid" role="listbox" aria-label="Daftar ikon profil">
+              {#each PROFILE_ICONS as opt (opt.id)}
+                {@const selected = (active.icon || "message") === opt.id}
+                <button
+                  type="button"
+                  class="icon-picker-cell"
+                  class:selected
+                  disabled={busy}
+                  onclick={() => void chooseProfileIcon(active.id, opt.id, true)}
+                  title={opt.label}
+                  aria-label={opt.label}
+                  aria-selected={selected}
+                  role="option"
+                >
+                  <ProfileIcon icon={opt.id} size={18} strokeWidth={1.9} />
+                  <span class="icon-picker-label">{opt.label}</span>
+                </button>
+              {/each}
+            </div>
+          {/if}
+        </div>
+      </Dialog.Content>
+    </Dialog.Portal>
+  </Dialog.Root>
+
+  <!-- USERSCRIPT MODAL (Toolbar Action next to Settings) -->
+  <Dialog.Root bind:open={userscriptsOpen}>
+    <Dialog.Portal>
+      <Dialog.Overlay class="modal-backdrop" />
+      <Dialog.Content class="modal modal-lg" aria-labelledby="userscripts-title">
+        <div class="modal-header">
+          <div class="modal-header-info">
+            <div>
+              <Dialog.Title id="userscripts-title" class="modal-title">Userscript</Dialog.Title>
+              <p class="modal-subtitle">Kelola skrip JavaScript kustom untuk WhatsApp Web.</p>
+            </div>
+          </div>
+          <Dialog.Close class="modal-close-btn" type="button" aria-label="Tutup userscript" title="Tutup (Esc)">
+            <X size={14} strokeWidth={2} />
+          </Dialog.Close>
+        </div>
+
+        <div class="modal-body">
+          <UserscriptSettings hasActiveProfile={Boolean(active)} onReloadActive={reloadProfile} />
+        </div>
+
+        <div class="modal-footer">
+          <div class="modal-footer-btns">
+            <Dialog.Close class="btn btn-primary" type="button">
+              Selesai
+            </Dialog.Close>
+          </div>
+        </div>
+      </Dialog.Content>
+    </Dialog.Portal>
+  </Dialog.Root>
+
+  <!-- SETTINGS MODAL (Two-column Desktop Settings with Bits UI) -->
+  <Dialog.Root bind:open={settingsOpen}>
+    <Dialog.Portal>
+      <Dialog.Overlay class="modal-backdrop" />
+      <Dialog.Content class="modal modal-settings" aria-labelledby="settings-title">
+        <div class="modal-header">
+          <div class="modal-header-info">
+            <div>
+              <Dialog.Title id="settings-title" class="modal-title">Pengaturan</Dialog.Title>
+              <p class="modal-subtitle">
+                {#if active}
+                  Profil aktif: <strong>{active.name}</strong>
                 {:else}
                   Konfigurasi aplikasi WhatsGUI
                 {/if}
               </p>
             </div>
           </div>
-          <button
-            class="modal-close-btn"
-            type="button"
-            onclick={() => (settingsOpen = false)}
-            aria-label="Tutup pengaturan"
-            title="Tutup (Esc)"
-          >
-            <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
-              <path d="M3 3l10 10M13 3l-10 10" />
-            </svg>
-          </button>
+          <Dialog.Close class="modal-close-btn" type="button" aria-label="Tutup pengaturan" title="Tutup (Esc)">
+            <X size={14} strokeWidth={2} />
+          </Dialog.Close>
         </div>
 
-        <nav class="modal-tabs" aria-label="Kategori Pengaturan">
-          <button
-            type="button"
-            class="modal-tab-btn"
-            class:active={settingsTab === "appearance"}
-            onclick={() => (settingsTab = "appearance")}
-          >
-            <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
-              <circle cx="8" cy="8" r="6"/>
-              <path d="M8 2a6 6 0 0 1 0 12V2z"/>
-            </svg>
-            <span>Tampilan</span>
-          </button>
-          <button
-            type="button"
-            class="modal-tab-btn"
-            class:active={settingsTab === "devices"}
-            onclick={() => (settingsTab = "devices")}
-          >
-            <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M8 1a2.5 2.5 0 0 0-2.5 2.5v4a2.5 2.5 0 0 0 5 0v-4A2.5 2.5 0 0 0 8 1z"/>
-              <path d="M3.5 6.5v1a4.5 4.5 0 0 0 9 0v-1M8 12v3M5.5 15h5"/>
-            </svg>
-            <span>Audio & Video</span>
-          </button>
-          <button
-            type="button"
-            class="modal-tab-btn"
-            class:active={settingsTab === "notifications"}
-            onclick={() => (settingsTab = "notifications")}
-          >
-            <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M4 6a4 4 0 0 1 8 0c0 4 2 5 2 5H2s2-1 2-5M7 14a1.5 1.5 0 0 0 2 0"/>
-            </svg>
-            <span>Notifikasi</span>
-          </button>
-          <button
-            type="button"
-            class="modal-tab-btn"
-            class:active={settingsTab === "userscripts"}
-            onclick={() => (settingsTab = "userscripts")}
-          >
-            <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
-              <polyline points="5 4 1.5 8 5 12"/>
-              <polyline points="11 4 14.5 8 11 12"/>
-              <line x1="9.5" y1="3" x2="6.5" y2="13"/>
-            </svg>
-            <span>Userscript</span>
-          </button>
-          <button
-            type="button"
-            class="modal-tab-btn"
-            class:active={settingsTab === "maintenance"}
-            onclick={() => (settingsTab = "maintenance")}
-          >
-            <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M10 2l4 4-2 2-4-4 2-2zM8 4L2.5 9.5a1.5 1.5 0 0 0 0 2.1l1.9 1.9a1.5 1.5 0 0 0 2.1 0L12 8"/>
-            </svg>
-            <span>Pemeliharaan</span>
-          </button>
-        </nav>
+        <Tabs.Root bind:value={settingsTab} orientation="vertical" class="settings-shell">
+          <Tabs.List class="settings-nav" aria-label="Kategori Pengaturan">
+            <Tabs.Trigger value="appearance" class="settings-nav-item">
+              <Palette size={15} strokeWidth={1.9} />
+              <span>Tampilan</span>
+            </Tabs.Trigger>
+            <Tabs.Trigger value="devices" class="settings-nav-item">
+              <Mic size={15} strokeWidth={1.9} />
+              <span>Audio &amp; Video</span>
+            </Tabs.Trigger>
+            <Tabs.Trigger value="notifications" class="settings-nav-item">
+              <Bell size={15} strokeWidth={1.9} />
+              <span>Notifikasi</span>
+            </Tabs.Trigger>
+            <Tabs.Trigger value="maintenance" class="settings-nav-item">
+              <Wrench size={15} strokeWidth={1.9} />
+              <span>Pemeliharaan</span>
+            </Tabs.Trigger>
+          </Tabs.List>
 
-        <div class="modal-body">
-          {#if settingsTab === "appearance"}
-            <div class="settings-panel">
-              <fieldset class="prop-group">
-                <legend class="prop-group-legend">Tema Antarmuka</legend>
-                <div class="prop-row">
-                  <div class="prop-radio-group" role="radiogroup" aria-label="Pilih tema aplikasi">
-                    <label class="prop-radio">
-                      <input type="radio" name="app-theme" value="system" checked={theme === "system"} onchange={() => setTheme("system")} />
-                      <span>Ikuti Sistem (Windows)</span>
-                    </label>
-                    <label class="prop-radio">
-                      <input type="radio" name="app-theme" value="light" checked={theme === "light"} onchange={() => setTheme("light")} />
-                      <span>Terang</span>
-                    </label>
-                    <label class="prop-radio">
-                      <input type="radio" name="app-theme" value="dark" checked={theme === "dark"} onchange={() => setTheme("dark")} />
-                      <span>Gelap</span>
-                    </label>
+          <div class="settings-content-pane">
+            <Tabs.Content value="appearance" class="settings-sections">
+              <section class="settings-section">
+                <header class="settings-section-head">
+                  <div>
+                    <h3 class="settings-section-title">Tema Antarmuka</h3>
+                    <p class="settings-section-desc">Diterapkan ke jendela aplikasi dan halaman WhatsApp Web.</p>
                   </div>
-                </div>
-                <div class="prop-group-footer">
-                  <p class="prop-hint">Tema diterapkan ke jendela workspace sekaligus halaman WhatsApp Web.</p>
-                </div>
-              </fieldset>
-            </div>
+                </header>
 
-          {:else if settingsTab === "devices"}
-            <div class="settings-panel">
+                <RadioGroup.Root
+                  value={theme}
+                  onValueChange={(val) => {
+                    if (val === "system" || val === "light" || val === "dark") setTheme(val);
+                  }}
+                  class="theme-card-grid"
+                  aria-label="Pilih tema aplikasi"
+                >
+                  <RadioGroup.Item value="system" class="theme-card">
+                    <Monitor size={16} strokeWidth={1.8} />
+                    <span class="theme-card-label">Sistem</span>
+                    <span class="theme-card-sub">Ikuti Windows</span>
+                  </RadioGroup.Item>
+                  <RadioGroup.Item value="light" class="theme-card">
+                    <Sun size={16} strokeWidth={1.8} />
+                    <span class="theme-card-label">Terang</span>
+                    <span class="theme-card-sub">Mode siang</span>
+                  </RadioGroup.Item>
+                  <RadioGroup.Item value="dark" class="theme-card">
+                    <Moon size={16} strokeWidth={1.8} />
+                    <span class="theme-card-label">Gelap</span>
+                    <span class="theme-card-sub">Mode malam</span>
+                  </RadioGroup.Item>
+                </RadioGroup.Root>
+              </section>
+
+              {#if active}
+                <section class="settings-section">
+                  <header class="settings-section-head">
+                    <div>
+                      <h3 class="settings-section-title">Ikon Profil Aktif</h3>
+                      <p class="settings-section-desc">Pilih ikon yang tampil di tab dan bilah atas untuk <strong>{active.name}</strong>.</p>
+                    </div>
+                  </header>
+
+                  <div class="icon-picker-strip" role="listbox" aria-label="Pilih ikon profil aktif">
+                    {#each PROFILE_ICONS as opt (opt.id)}
+                      {@const selected = (active.icon || "message") === opt.id}
+                      <button
+                        type="button"
+                        class="icon-picker-cell"
+                        class:selected
+                        disabled={busy}
+                        onclick={() => void chooseProfileIcon(active.id, opt.id, false)}
+                        title={opt.label}
+                        aria-label={opt.label}
+                        aria-selected={selected}
+                        role="option"
+                      >
+                        <ProfileIcon icon={opt.id} size={15} strokeWidth={1.9} />
+                      </button>
+                    {/each}
+                  </div>
+                </section>
+              {/if}
+            </Tabs.Content>
+
+            <Tabs.Content value="devices" class="settings-sections">
               {#if !active}
                 <div class="info-alert">
                   <p>Pilih profil terlebih dahulu untuk mengonfigurasi perangkat audio dan video.</p>
@@ -949,189 +1053,250 @@
                   <span>Mendeteksi perangkat audio dan video…</span>
                 </div>
               {:else}
-                <fieldset class="prop-group">
-                  <legend class="prop-group-legend">Perangkat Panggilan</legend>
+                <section class="settings-section">
+                  <header class="settings-section-head">
+                    <div>
+                      <h3 class="settings-section-title">Perangkat Panggilan</h3>
+                      <p class="settings-section-desc">Jika perangkat dicabut, profil otomatis kembali ke default Windows.</p>
+                    </div>
+                  </header>
 
-                  <div class="prop-form-row">
-                    <label for="select-mic" class="form-label">Mikrofon</label>
-                    <div class="select-wrapper">
-                      <select id="select-mic" bind:value={audioId} disabled={busy || devicesLoading || !devices}>
-                        <option value="">Default sistem Windows</option>
-                        {#if audioId && !devices?.audio.some((device) => device.id === audioId)}
-                          <option value={audioId}>Perangkat tersimpan tidak tersedia</option>
-                        {/if}
-                        {#each devices?.audio ?? [] as device (device.id)}
-                          <option value={device.id}>{device.label || "Mikrofon (" + device.id.slice(0, 8) + "…)"}</option>
-                        {/each}
-                      </select>
+                  <div class="setting-list">
+                    <div class="setting-item">
+                      <div class="setting-item-info">
+                        <span class="setting-item-label">Mikrofon</span>
+                        <p class="setting-item-desc">Perangkat input suara untuk telepon &amp; pesan suara.</p>
+                      </div>
+                      <Select.Root
+                        type="single"
+                        bind:value={audioId}
+                        disabled={busy || devicesLoading || !devices}
+                      >
+                        <Select.Trigger class="bits-select-trigger device-select" aria-label="Pilih mikrofon">
+                          <span class="bits-select-value">{selectedAudioLabel}</span>
+                          <ChevronDown size={13} class="bits-select-chevron" />
+                        </Select.Trigger>
+                        <Select.Portal>
+                          <Select.Content class="bits-select-content" sideOffset={4}>
+                            <Select.Item class="bits-select-item" value="" label="Default sistem Windows">
+                              {#snippet children({ selected })}
+                                <span>Default sistem Windows</span>
+                                {#if selected}<Check size={13} />{/if}
+                              {/snippet}
+                            </Select.Item>
+                            {#if audioId && !devices?.audio.some((device) => device.id === audioId)}
+                              <Select.Item class="bits-select-item" value={audioId} label="Perangkat tersimpan tidak tersedia">
+                                {#snippet children({ selected })}
+                                  <span>Perangkat tersimpan tidak tersedia</span>
+                                  {#if selected}<Check size={13} />{/if}
+                                {/snippet}
+                              </Select.Item>
+                            {/if}
+                            {#each devices?.audio ?? [] as device (device.id)}
+                              {@const label = device.label || `Mikrofon (${device.id.slice(0, 8)}…)`}
+                              <Select.Item class="bits-select-item" value={device.id} {label}>
+                                {#snippet children({ selected })}
+                                  <span>{label}</span>
+                                  {#if selected}<Check size={13} />{/if}
+                                {/snippet}
+                              </Select.Item>
+                            {/each}
+                          </Select.Content>
+                        </Select.Portal>
+                      </Select.Root>
+                    </div>
+
+                    <div class="setting-item">
+                      <div class="setting-item-info">
+                        <span class="setting-item-label">Kamera</span>
+                        <p class="setting-item-desc">Perangkat video untuk panggilan video WhatsApp.</p>
+                      </div>
+                      <Select.Root
+                        type="single"
+                        bind:value={videoId}
+                        disabled={busy || devicesLoading || !devices}
+                      >
+                        <Select.Trigger class="bits-select-trigger device-select" aria-label="Pilih kamera">
+                          <span class="bits-select-value">{selectedVideoLabel}</span>
+                          <ChevronDown size={13} class="bits-select-chevron" />
+                        </Select.Trigger>
+                        <Select.Portal>
+                          <Select.Content class="bits-select-content" sideOffset={4}>
+                            <Select.Item class="bits-select-item" value="" label="Default sistem Windows">
+                              {#snippet children({ selected })}
+                                <span>Default sistem Windows</span>
+                                {#if selected}<Check size={13} />{/if}
+                              {/snippet}
+                            </Select.Item>
+                            {#if videoId && !devices?.video.some((device) => device.id === videoId)}
+                              <Select.Item class="bits-select-item" value={videoId} label="Perangkat tersimpan tidak tersedia">
+                                {#snippet children({ selected })}
+                                  <span>Perangkat tersimpan tidak tersedia</span>
+                                  {#if selected}<Check size={13} />{/if}
+                                {/snippet}
+                              </Select.Item>
+                            {/if}
+                            {#each devices?.video ?? [] as device (device.id)}
+                              {@const label = device.label || `Kamera (${device.id.slice(0, 8)}…)`}
+                              <Select.Item class="bits-select-item" value={device.id} {label}>
+                                {#snippet children({ selected })}
+                                  <span>{label}</span>
+                                  {#if selected}<Check size={13} />{/if}
+                                {/snippet}
+                              </Select.Item>
+                            {/each}
+                          </Select.Content>
+                        </Select.Portal>
+                      </Select.Root>
                     </div>
                   </div>
 
-                  <div class="prop-form-row">
-                    <label for="select-cam" class="form-label">Kamera</label>
-                    <div class="select-wrapper">
-                      <select id="select-cam" bind:value={videoId} disabled={busy || devicesLoading || !devices}>
-                        <option value="">Default sistem Windows</option>
-                        {#if videoId && !devices?.video.some((device) => device.id === videoId)}
-                          <option value={videoId}>Perangkat tersimpan tidak tersedia</option>
-                        {/if}
-                        {#each devices?.video ?? [] as device (device.id)}
-                          <option value={device.id}>{device.label || "Kamera (" + device.id.slice(0, 8) + "…)"}</option>
-                        {/each}
-                      </select>
-                    </div>
+                  <div class="settings-section-footer">
+                    <button
+                      class="btn btn-secondary btn-xs"
+                      type="button"
+                      disabled={busy || devicesLoading || !active}
+                      onclick={() => loadDevices(model.activeId)}
+                    >
+                      <RefreshCw size={12} class={devicesLoading ? "spin" : ""} />
+                      <span>{devicesLoading ? "Mendeteksi…" : "Deteksi Ulang"}</span>
+                    </button>
+                    <button
+                      class="btn btn-primary btn-xs"
+                      type="button"
+                      disabled={busy || devicesLoading || !devices}
+                      onclick={saveDevices}
+                    >
+                      Simpan Perangkat
+                    </button>
                   </div>
+                </section>
+              {/if}
+            </Tabs.Content>
 
-                  <div class="prop-group-footer">
-                    <span class="prop-hint">Jika perangkat dicabut, sistem kembali ke default.</span>
+            <Tabs.Content value="notifications" class="settings-sections">
+              <NotificationSettings />
+            </Tabs.Content>
+
+            <Tabs.Content value="maintenance" class="settings-sections">
+              <section class="settings-section">
+                <header class="settings-section-head">
+                  <div>
+                    <h3 class="settings-section-title">Pemeliharaan &amp; Diagnostik</h3>
+                    <p class="settings-section-desc">Pembaruan aplikasi, pembersihan cache, dan inspektor profil.</p>
+                  </div>
+                </header>
+
+                <div class="setting-list">
+                  <div class="setting-item">
+                    <div class="setting-item-info">
+                      <span class="setting-item-label">Pembaruan Aplikasi (v{appVersion || "0.1.0"})</span>
+                      <p class="setting-item-desc">
+                        {#if updateInfo?.available}
+                          Versi terbaru <strong>v{updateInfo.latestVersion}</strong> tersedia di GitHub Releases.
+                        {:else}
+                          Periksa rilis terbaru dari GitHub Releases.
+                        {/if}
+                      </p>
+                    </div>
                     <div class="prop-actions-right">
                       <button
-                        class="btn btn-secondary"
+                        class="btn btn-secondary btn-xs"
                         type="button"
-                        disabled={busy || devicesLoading || !active}
-                        onclick={() => loadDevices(model.activeId)}
+                        disabled={updateChecking || updateProgress?.stage === "downloading"}
+                        onclick={() => void checkForUpdates(true)}
                       >
-                        {devicesLoading ? "Mendeteksi…" : "Deteksi Ulang"}
+                        {updateChecking ? "Memeriksa…" : "Periksa"}
                       </button>
-                      <button
-                        class="btn btn-primary"
-                        type="button"
-                        disabled={busy || devicesLoading || !devices}
-                        onclick={saveDevices}
-                      >
-                        Simpan Perangkat
-                      </button>
+                      {#if updateInfo?.available}
+                        <button
+                          class="btn btn-primary btn-xs"
+                          type="button"
+                          disabled={updateProgress?.stage === "downloading" || updateProgress?.stage === "ready"}
+                          onclick={installAppUpdate}
+                        >
+                          {updateInfo.canAutoInstall ? "Pasang & Mulai Ulang" : "Unduh"}
+                        </button>
+                      {/if}
                     </div>
                   </div>
-                </fieldset>
-              {/if}
-            </div>
 
-          {:else if settingsTab === "notifications"}
-            <div class="settings-panel">
-              <NotificationSettings />
-            </div>
-
-          {:else if settingsTab === "userscripts"}
-            <div class="settings-panel">
-              <UserscriptSettings hasActiveProfile={Boolean(active)} onReloadActive={reloadProfile} />
-            </div>
-
-          {:else if settingsTab === "maintenance"}
-            <div class="settings-panel">
-              <fieldset class="prop-group">
-                <legend class="prop-group-legend">Pemeliharaan &amp; Diagnostik</legend>
-
-                <div class="prop-row">
-                  <div class="prop-row-info">
-                    <span class="prop-row-label">Pembaruan Aplikasi (v{appVersion || "0.1.0"})</span>
-                    <p class="prop-row-desc">
-                      {#if updateInfo?.available}
-                        Versi terbaru <strong>v{updateInfo.latestVersion}</strong> tersedia di GitHub Releases.
-                      {:else}
-                        Periksa rilis terbaru dari GitHub Releases.
-                      {/if}
-                    </p>
-                  </div>
-                  <div class="prop-actions-right">
+                  <div class="setting-item">
+                    <div class="setting-item-info">
+                      <span class="setting-item-label">Bersihkan Cache Profil</span>
+                      <p class="setting-item-desc">Hapus cache media &amp; skrip profil aktif tanpa logout.</p>
+                    </div>
                     <button
-                      class="btn btn-secondary"
+                      class="btn btn-secondary btn-xs"
                       type="button"
-                      disabled={updateChecking || updateProgress?.stage === "downloading"}
-                      onclick={() => void checkForUpdates(true)}
+                      disabled={busy || !active}
+                      onclick={clearCache}
                     >
-                      {updateChecking ? "Memeriksa…" : "Periksa"}
+                      {pending === "cache" ? "Membersihkan…" : "Bersihkan Cache"}
                     </button>
-                    {#if updateInfo?.available}
-                      <button
-                        class="btn btn-primary"
-                        type="button"
-                        disabled={updateProgress?.stage === "downloading" || updateProgress?.stage === "ready"}
-                        onclick={installAppUpdate}
-                      >
-                        {updateInfo.canAutoInstall ? "Pasang & Mulai Ulang" : "Unduh"}
-                      </button>
-                    {/if}
                   </div>
-                </div>
 
-                <div class="prop-row">
-                  <div class="prop-row-info">
-                    <span class="prop-row-label">Bersihkan Cache Profil</span>
-                    <p class="prop-row-desc">Hapus cache media &amp; skrip profil aktif tanpa logout.</p>
+                  <div class="setting-item">
+                    <div class="setting-item-info">
+                      <span class="setting-item-label">Alat Pengembang (DevTools)</span>
+                      <p class="setting-item-desc">Buka inspektor WebView2 dan konsol profil aktif.</p>
+                    </div>
+                    <button
+                      class="btn btn-secondary btn-xs"
+                      type="button"
+                      disabled={busy || !active}
+                      onclick={() => run("devtools", () => Workspace.openDevTools())}
+                    >
+                      Buka DevTools
+                    </button>
                   </div>
-                  <button
-                    class="btn btn-secondary"
-                    type="button"
-                    disabled={busy || !active}
-                    onclick={clearCache}
-                  >
-                    {pending === "cache" ? "Membersihkan…" : "Bersihkan Cache"}
-                  </button>
                 </div>
-
-                <div class="prop-row">
-                  <div class="prop-row-info">
-                    <span class="prop-row-label">Alat Pengembang (DevTools)</span>
-                    <p class="prop-row-desc">Buka inspektor webview dan konsol profil aktif.</p>
-                  </div>
-                  <button
-                    class="btn btn-secondary"
-                    type="button"
-                    disabled={busy || !active}
-                    onclick={() => run("devtools", () => Workspace.openDevTools())}
-                  >
-                    Buka DevTools
-                  </button>
-                </div>
-              </fieldset>
-            </div>
-          {/if}
-        </div>
+              </section>
+            </Tabs.Content>
+          </div>
+        </Tabs.Root>
 
         <div class="modal-footer">
           {#if settingsMessage}
             <div class="modal-status-msg success" role="status">
-              <svg viewBox="0 0 16 16" width="14" height="14" fill="currentColor">
-                <path d="M8 0a8 8 0 1 0 0 16A8 8 0 0 0 8 0zm3.4 5.9l-4.2 4.2a.8.8 0 0 1-1.1 0L4.6 8.6a.8.8 0 0 1 1.1-1.1l1 1 3.6-3.7a.8.8 0 0 1 1.1 1.1z"/>
-              </svg>
+              <CircleCheck size={14} strokeWidth={2} />
               <span>{settingsMessage}</span>
             </div>
           {/if}
           <div class="modal-footer-btns">
-            <button class="btn btn-primary" type="button" onclick={() => (settingsOpen = false)}>
+            <Dialog.Close class="btn btn-primary" type="button">
               Selesai
-            </button>
+            </Dialog.Close>
           </div>
         </div>
-      </div>
-    </div>
-  {/if}
+      </Dialog.Content>
+    </Dialog.Portal>
+  </Dialog.Root>
 
   <!-- FORM MODALS (Create, Rename, Delete) -->
-  {#if form !== "none"}
-    <div
-      class="modal-backdrop"
-      role="presentation"
-      onclick={(e) => { if (e.target === e.currentTarget) void closeForm(); }}
-    >
-      <div class="modal modal-sm" role="dialog" aria-modal="true">
+  <Dialog.Root
+    open={form !== "none"}
+    onOpenChange={(nextOpen) => {
+      if (!nextOpen) void closeForm();
+    }}
+  >
+    <Dialog.Portal>
+      <Dialog.Overlay class="modal-backdrop" />
+      <Dialog.Content class="modal modal-sm">
         {#if form === "create"}
           <div class="modal-header">
             <div class="modal-header-info">
               <div>
-                <h2 class="modal-title">Tambah Profil Baru</h2>
+                <Dialog.Title class="modal-title">Tambah Profil Baru</Dialog.Title>
                 <p class="modal-subtitle">Setiap profil memiliki sesi login dan folder data mandiri.</p>
               </div>
             </div>
             <button class="modal-close-btn" type="button" onclick={() => closeForm()} aria-label="Batal" title="Batal (Esc)">
-              <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
-                <path d="M3 3l10 10M13 3l-10 10" />
-              </svg>
+              <X size={14} strokeWidth={2} />
             </button>
           </div>
           <form onsubmit={submitForm}>
-            <div class="modal-body">
+            <div class="modal-body form-stack">
               <div class="form-group">
                 <label for="create-profile-name" class="form-label">Nama Profil</label>
                 <input
@@ -1144,6 +1309,28 @@
                   placeholder="Contoh: Kantor, Toko Online, Pribadi…"
                   required
                 />
+              </div>
+
+              <div class="form-group">
+                <span class="form-label">Ikon Profil</span>
+                <div class="icon-picker-strip" role="listbox" aria-label="Pilih ikon profil baru">
+                  {#each PROFILE_ICONS as opt (opt.id)}
+                    {@const selected = formIcon === opt.id}
+                    <button
+                      type="button"
+                      class="icon-picker-cell"
+                      class:selected
+                      disabled={busy}
+                      onclick={() => (formIcon = opt.id)}
+                      title={opt.label}
+                      aria-label={opt.label}
+                      aria-selected={selected}
+                      role="option"
+                    >
+                      <ProfileIcon icon={opt.id} size={15} strokeWidth={1.9} />
+                    </button>
+                  {/each}
+                </div>
               </div>
             </div>
             <div class="modal-footer">
@@ -1160,18 +1347,16 @@
           <div class="modal-header">
             <div class="modal-header-info">
               <div>
-                <h2 class="modal-title">Ganti Nama Profil</h2>
-                <p class="modal-subtitle">Ubah nama profil yang ditampilkan di bilah tab.</p>
+                <Dialog.Title class="modal-title">Ganti Nama Profil</Dialog.Title>
+                <p class="modal-subtitle">Ubah nama atau ikon profil yang tampil di bilah tab.</p>
               </div>
             </div>
             <button class="modal-close-btn" type="button" onclick={() => closeForm()} aria-label="Batal" title="Batal (Esc)">
-              <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
-                <path d="M3 3l10 10M13 3l-10 10" />
-              </svg>
+              <X size={14} strokeWidth={2} />
             </button>
           </div>
           <form onsubmit={submitForm}>
-            <div class="modal-body">
+            <div class="modal-body form-stack">
               <div class="form-group">
                 <label for="rename-profile-name" class="form-label">Nama Baru</label>
                 <input
@@ -1183,6 +1368,28 @@
                   autocomplete="off"
                   required
                 />
+              </div>
+
+              <div class="form-group">
+                <span class="form-label">Ikon Profil</span>
+                <div class="icon-picker-strip" role="listbox" aria-label="Pilih ikon profil">
+                  {#each PROFILE_ICONS as opt (opt.id)}
+                    {@const selected = formIcon === opt.id}
+                    <button
+                      type="button"
+                      class="icon-picker-cell"
+                      class:selected
+                      disabled={busy}
+                      onclick={() => (formIcon = opt.id)}
+                      title={opt.label}
+                      aria-label={opt.label}
+                      aria-selected={selected}
+                      role="option"
+                    >
+                      <ProfileIcon icon={opt.id} size={15} strokeWidth={1.9} />
+                    </button>
+                  {/each}
+                </div>
               </div>
             </div>
             <div class="modal-footer">
@@ -1199,14 +1406,12 @@
           <div class="modal-header">
             <div class="modal-header-info">
               <div>
-                <h2 class="modal-title">Hapus Profil?</h2>
+                <Dialog.Title class="modal-title">Hapus Profil?</Dialog.Title>
                 <p class="modal-subtitle">Tindakan ini permanen dan tidak dapat dibatalkan.</p>
               </div>
             </div>
             <button class="modal-close-btn" type="button" onclick={() => closeForm()} aria-label="Batal" title="Batal (Esc)">
-              <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
-                <path d="M3 3l10 10M13 3l-10 10" />
-              </svg>
+              <X size={14} strokeWidth={2} />
             </button>
           </div>
           <div class="modal-body">
@@ -1223,9 +1428,9 @@
             </div>
           </div>
         {/if}
-      </div>
-    </div>
-  {/if}
+      </Dialog.Content>
+    </Dialog.Portal>
+  </Dialog.Root>
 
   <!-- DOWNLOAD CONFIRMATION MODAL -->
   {#if !loading && currentPrompt}
@@ -1241,20 +1446,19 @@
   {/if}
 
   <!-- DOWNLOADS LIST MODAL -->
-  {#if downloadsOpen}
-    <DownloadsModal
-      {downloads}
-      {downloadDir}
-      previews={downloadPreviews}
-      copiedId={copiedDownloadId}
-      hasActiveProfile={Boolean(active)}
-      onClose={() => (downloadsOpen = false)}
-      onCopyPath={copyDownloadPath}
-      onShowFolder={showDownloadItem}
-      onOpenFile={openDownloadItem}
-      onChangeDefaultDir={changeDefaultDownloadDir}
-    />
-  {/if}
+  <DownloadsModal
+    bind:open={downloadsOpen}
+    {downloads}
+    {downloadDir}
+    previews={downloadPreviews}
+    copiedId={copiedDownloadId}
+    hasActiveProfile={Boolean(active)}
+    onClose={() => (downloadsOpen = false)}
+    onCopyPath={copyDownloadPath}
+    onShowFolder={showDownloadItem}
+    onOpenFile={openDownloadItem}
+    onChangeDefaultDir={changeDefaultDownloadDir}
+  />
 
   <!-- Active Profile Viewport (Where native child window is placed) -->
   <div
