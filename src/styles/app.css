@@ -2023,10 +2023,45 @@ body {
   flex-wrap: wrap;
 }
 
-/* Syntax-Highlighted Userscript Code Editor */
-.code-editor-shell {
+.about-app-head {
+  min-width: 0;
+}
+
+.about-title-row,
+.about-lib-title {
   display: flex;
-  height: 270px;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.about-version-pill,
+.about-pkg-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-xs);
+  background: var(--panel-3);
+  color: var(--fg-muted);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+}
+
+.about-row {
+  padding: 9px 12px;
+}
+
+.about-link-btn {
+  text-decoration: none;
+  flex-shrink: 0;
+}
+
+/* Modern Monaco Userscript Editor */
+.monaco-shell {
+  position: relative;
+  width: 100%;
+  height: 280px;
   min-height: 200px;
   border: 1px solid var(--line-strong);
   border-radius: var(--r-sm);
@@ -2034,108 +2069,34 @@ body {
   overflow: hidden;
 }
 
-.code-editor-shell:focus-within {
+.monaco-shell:focus-within {
   border-color: var(--focus);
 }
 
-.code-editor-shell.disabled {
-  opacity: 0.65;
-}
-
-.code-editor-gutter {
-  flex: none;
-  width: 42px;
-  padding: 10px 8px 10px 4px;
-  border-right: 1px solid var(--line);
-  background: var(--panel);
-  color: var(--fg-subtle);
-  font-family: var(--font-mono);
-  font-size: 12px;
-  line-height: 1.55;
-  text-align: right;
-  user-select: none;
-  overflow: hidden;
-}
-
-.code-editor-line-num {
-  height: 18.6px;
-}
-
-.code-editor-stage {
-  position: relative;
-  flex: 1;
-  min-width: 0;
-  height: 100%;
-}
-
-.code-editor-highlight,
-.code-editor-input {
+.monaco-loading {
   position: absolute;
   inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  color: var(--fg-muted);
+  font-size: 12px;
+}
+
+.monaco-host {
   width: 100%;
   height: 100%;
-  margin: 0;
-  padding: 10px 12px;
-  border: 0;
-  font-family: var(--font-mono);
-  font-size: 12px;
-  line-height: 1.55;
-  letter-spacing: 0;
-  font-variant-ligatures: none;
-  tab-size: 2;
-  white-space: pre;
-  overflow: auto;
+  opacity: 0;
 }
 
-.code-editor-highlight {
-  pointer-events: none;
-  color: var(--fg);
-  background: transparent;
+.monaco-host.ready {
+  opacity: 1;
 }
 
-.code-editor-highlight code {
-  font: inherit;
+.monaco-editor .overflowingContentWidgets {
+  z-index: 60;
 }
-
-.code-editor-input {
-  resize: none;
-  background: transparent;
-  color: transparent;
-  caret-color: var(--fg);
-  outline: none;
-}
-
-.code-editor-input::selection {
-  background: rgba(59, 130, 246, 0.28);
-}
-
-/* Syntax Token Colors (Light & Dark) */
-.tok-plain { color: var(--fg); }
-.tok-comment { color: #6b7280; font-style: italic; }
-.tok-meta { color: #0284c7; }
-.tok-meta-tag { color: #7c3aed; font-weight: 600; }
-.tok-string { color: #15803d; }
-.tok-keyword { color: #be185d; font-weight: 600; }
-.tok-number { color: #b45309; }
-.tok-fn { color: #1d4ed8; }
-
-@media (prefers-color-scheme: dark) {
-  :root:not([data-theme="light"]) .tok-comment { color: #71717a; }
-  :root:not([data-theme="light"]) .tok-meta { color: #38bdf8; }
-  :root:not([data-theme="light"]) .tok-meta-tag { color: #c084fc; }
-  :root:not([data-theme="light"]) .tok-string { color: #4ade80; }
-  :root:not([data-theme="light"]) .tok-keyword { color: #f472b6; }
-  :root:not([data-theme="light"]) .tok-number { color: #fbbf24; }
-  :root:not([data-theme="light"]) .tok-fn { color: #60a5fa; }
-}
-
-:root[data-theme="dark"] .tok-comment { color: #71717a; }
-:root[data-theme="dark"] .tok-meta { color: #38bdf8; }
-:root[data-theme="dark"] .tok-meta-tag { color: #c084fc; }
-:root[data-theme="dark"] .tok-string { color: #4ade80; }
-:root[data-theme="dark"] .tok-keyword { color: #f472b6; }
-:root[data-theme="dark"] .tok-number { color: #fbbf24; }
-:root[data-theme="dark"] .tok-fn { color: #60a5fa; }
 
 .userscripts-list {
   display: flex;

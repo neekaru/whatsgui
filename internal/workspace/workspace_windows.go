@@ -10,6 +10,7 @@ import (
 	"io"
 	"log"
 	"math"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -284,6 +285,15 @@ func (w *Workspace) State() (State, error) {
 	}
 	w.place()
 	return w.snapshot(), nil
+}
+
+// OpenExternalURL opens an http/https link in the user's default browser.
+func (w *Workspace) OpenExternalURL(rawURL string) error {
+	parsed, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil || (parsed.Scheme != "https" && parsed.Scheme != "http") || parsed.Host == "" {
+		return errors.New("tautan eksternal tidak valid")
+	}
+	return mygo.Shell.OpenExternal(parsed.String())
 }
 
 // SetTheme applies the workspace theme to all WhatsApp profiles.

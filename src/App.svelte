@@ -34,13 +34,14 @@
   import ProfileIcon from "./components/ProfileIcon.svelte";
   import NotificationSettings from "./components/NotificationSettings.svelte";
   import UserscriptSettings from "./components/UserscriptSettings.svelte";
+  import AboutSettings from "./components/AboutSettings.svelte";
   import DownloadConfirmModal from "./components/DownloadConfirmModal.svelte";
   import DownloadsModal from "./components/DownloadsModal.svelte";
   import DownloadPreviewBar from "./components/DownloadPreviewBar.svelte";
 
   type Pending = "startup" | "create" | "rename" | "icon" | "remove" | "activate" | "reload" | "cache" | "devices" | "devtools";
   type Form = "none" | "create" | "rename" | "delete";
-  type SettingsTab = "appearance" | "devices" | "notifications" | "maintenance";
+  type SettingsTab = "appearance" | "devices" | "notifications" | "maintenance" | "about";
 
   let model = $state<State>({ tabs: [], activeId: "" });
   let loading = $state(true);
@@ -973,6 +974,10 @@
               <Wrench size={15} strokeWidth={1.9} />
               <span>Pemeliharaan</span>
             </Tabs.Trigger>
+            <Tabs.Trigger value="about" class="settings-nav-item">
+              <Info size={15} strokeWidth={1.9} />
+              <span>Tentang</span>
+            </Tabs.Trigger>
           </Tabs.List>
 
           <div class="settings-content-pane">
@@ -1252,6 +1257,10 @@
                   </div>
                 </div>
               </section>
+            </Tabs.Content>
+
+            <Tabs.Content value="about" class="settings-sections">
+              <AboutSettings {appVersion} />
             </Tabs.Content>
           </div>
         </Tabs.Root>

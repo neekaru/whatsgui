@@ -225,6 +225,8 @@ export const Workspace = {
    * the page.
    */
   openDownload: bind<[string], void>("Workspace.OpenDownload", (id: string) => [id]),
+  /** OpenExternalURL opens an http/https link in the user's default browser. */
+  openExternalURL: bind<[string], void>("Workspace.OpenExternalURL", (rawURL: string) => [rawURL]),
   /** OpenUserscriptsDirectory ensures the userscripts folder exists and opens it in Explorer. */
   openUserscriptsDirectory: bind<[], void>("Workspace.OpenUserscriptsDirectory", () => []),
   /** PendingDownloads returns any download confirmations currently waiting for the user. */

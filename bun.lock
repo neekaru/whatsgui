@@ -7,6 +7,7 @@
       "dependencies": {
         "@lucide/svelte": "^1.84.0",
         "bits-ui": "^2.22.0",
+        "modern-monaco": "^0.4.2",
         "mygo-runtime": "^0.10.0",
       },
       "devDependencies": {
@@ -14,6 +15,8 @@
         "mygo-cli": "^0.10.0",
         "svelte": "^5.57.2",
         "svelte-check": "^4.7.7",
+        "tm-grammars": "^1.32.22",
+        "tm-themes": "^1.12.12",
         "typescript": "^6",
         "vite": "^8",
       },
@@ -158,6 +161,8 @@
 
     "magic-string": ["magic-string@1.4.4", "", { "dependencies": { "@jridgewell/sourcemap-codec": "^1.6.0" } }, "sha512-jQz9sVhrZuphH4NrAIHSgkDJCluQO7Ioi4KGRLa7aTUjAODQ13hENX0YIytqYE/rIkO485gQG2LeBxJaW53kkQ=="],
 
+    "modern-monaco": ["modern-monaco@0.4.2", "", { "peerDependencies": { "typescript": ">= 6.0.0" } }, "sha512-BX4caXiq0yInbwGm3pyKcUxTMaEdt8HUh1NhWEJoJPYAMhJTUW0G85Pq4EzH9evlTTIqeQUGGVZBk6Wk2JQ/rQ=="],
+
     "mri": ["mri@1.2.0", "", {}, "sha512-tzzskb3bG8LvYGFF/mDTpq3jpI6Q9wc3LEmBaghu+DdCssd1FakN7Bc0hVNmEyGq1bq3RgfkCb3cmQLpNPOroA=="],
 
     "mygo-cli": ["mygo-cli@0.10.0", "", { "optionalDependencies": { "@egoist/mygo-cli-darwin-arm64": "0.10.0", "@egoist/mygo-cli-darwin-x64": "0.10.0", "@egoist/mygo-cli-linux-arm64": "0.10.0", "@egoist/mygo-cli-linux-x64": "0.10.0", "@egoist/mygo-cli-win32-arm64": "0.10.0", "@egoist/mygo-cli-win32-x64": "0.10.0" }, "bin": { "mygo": "bin/mygo.js" } }, "sha512-ng0fZ3yQHa8dZT43Mb22CsbQHO6PtpQiHcr4pBfv2IY8YqhXwiKMk8JcqHxOr9LQ/zwmfp1Cq95G7Ly9L3CERw=="],
@@ -195,6 +200,10 @@
     "tabbable": ["tabbable@6.5.2", "", {}, "sha512-XgdnB1nGU6KU4VgMnZPaZCx7M1hBrLyEiZYau2G2gq9UT0d7d4FUBlNX7vvPlm/B1vk1PjrzJBx9Lbv4fsqS9g=="],
 
     "tinyglobby": ["tinyglobby@0.2.17", "", { "dependencies": { "fdir": "^6.5.0", "picomatch": "^4.0.4" } }, "sha512-wXR/dYpcqKmfWpEdZjiKJOwCNFndD0DMnrW/cYjVGttEkBfVgcLFHoNrlj47mjOVic9yyNu65alsgF4NQyTa2g=="],
+
+    "tm-grammars": ["tm-grammars@1.32.22", "", {}, "sha512-VKWL+UiqlGqbGHonRbrBc0kkqDIHUUiVO/A2rBTBz5LBXKA8Fe2f34O1YiBI7ED37tTUlT3MGmLf9+0F/H4/Ww=="],
+
+    "tm-themes": ["tm-themes@1.12.12", "", {}, "sha512-okyxQlASpDOtUA40+ZT0IGQyfObGOknntHY3kujfUlD8lj3ERMObDJNRgvlc/baVMsnJVQmtAB2nE7LFGTo0qQ=="],
 
     "typescript": ["typescript@6.0.3", "", { "bin": { "tsc": "bin/tsc", "tsserver": "bin/tsserver" } }, "sha512-y2TvuxSZPDyQakkFRPZHKFm+KKVqIisdg9/CZwm9ftvKXLP8NRWj38/ODjNbr43SsoXqNuAisEf1GdCxqWcdBw=="],
 

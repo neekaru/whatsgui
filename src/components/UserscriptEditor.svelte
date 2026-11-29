@@ -1,16 +1,166 @@
 <script lang="ts">
+  import { onMount } from "svelte";
+  import {
+    errors,
+    init,
+    Workspace,
+    type FileSystem,
+    type TextmateGrammar,
+    type TextmateTheme,
+  } from "modern-monaco";
+  import githubDark from "tm-themes/themes/github-dark.json";
+  import githubLight from "tm-themes/themes/github-light.json";
+  import jsGrammar from "tm-grammars/grammars/javascript.json";
+  import htmlGrammar from "tm-grammars/grammars/html.json";
+  import cssGrammar from "tm-grammars/grammars/css.json";
+  import jsonGrammar from "tm-grammars/grammars/json.json";
+
+  type Monaco = Awaited<ReturnType<typeof init>>;
+  type StandaloneEditor = ReturnType<Monaco["editor"]["create"]>;
+  type TextModel = ReturnType<Monaco["editor"]["createModel"]>;
+
+  const USERSCRIPT_TYPES = `
+declare const unsafeWindow: Window & typeof globalThis;
+
+declare const GM_info: {
+  readonly script: {
+    readonly name: string;
+    readonly namespace?: string;
+    readonly version?: string;
+    readonly description?: string;
+    readonly matches: string[];
+  };
+  readonly scriptHandler: string;
+  readonly version: string;
+};
+
+declare function GM_addStyle(css: string): HTMLStyleElement;
+declare function GM_getValue<T = unknown>(name: string, defaultValue?: T): T;
+declare function GM_setValue(name: string, value: unknown): void;
+declare function GM_deleteValue(name: string): void;
+declare function GM_listValues(): string[];
+declare function GM_registerMenuCommand(name: string, callback: () => void, accessKey?: string): number | string;
+declare function GM_unregisterMenuCommand(menuCmdId: number | string): void;
+declare function GM_openInTab(url: string, options?: boolean | { active?: boolean; insert?: boolean }): void;
+declare function GM_notification(details: string | { text: string; title?: string; image?: string; timeout?: number; onclick?: () => void }): void;
+declare function GM_setClipboard(data: string, info?: string | { type?: string; mimetype?: string }): void;
+declare function GM_xmlhttpRequest(details: {
+  method?: "GET" | "POST" | "PUT" | "DELETE" | "HEAD" | "PATCH";
+  url: string;
+  headers?: Record<string, string>;
+  data?: string | FormData | Blob | ArrayBuffer;
+  responseType?: "text" | "json" | "blob" | "arraybuffer" | "document";
+  timeout?: number;
+  onload?: (response: { status: number; statusText: string; responseText: string; response: unknown; responseHeaders: string }) => void;
+  onerror?: (error: unknown) => void;
+  ontimeout?: () => void;
+}): { abort(): void };
+
+declare const GM: {
+  readonly info: typeof GM_info;
+  addStyle(css: string): Promise<HTMLStyleElement>;
+  getValue<T = unknown>(name: string, defaultValue?: T): Promise<T>;
+  setValue(name: string, value: unknown): Promise<void>;
+  deleteValue(name: string): Promise<void>;
+  listValues(): Promise<string[]>;
+  xmlHttpRequest: typeof GM_xmlhttpRequest;
+};
+`.trim();
+
+  const USERSCRIPT_TSCONFIG = JSON.stringify({
+    compilerOptions: {
+      allowJs: true,
+      checkJs: false,
+      target: "ESNext",
+      module: "ESNext",
+      lib: ["ESNext", "DOM", "DOM.Iterable"],
+      types: ["./userscript.d.ts"],
+    },
+  });
+
+  function createMemoryFS(initialFiles: Record<string, string>): FileSystem {
+    const encoder = new TextEncoder();
+    const decoder = new TextDecoder();
+    const files = new Map<string, Uint8Array>();
+
+    const normalize = (raw: string) => {
+      const stripped = raw.replace(/^file:\/\//i, "").replace(/\\/g, "/");
+      const withSlash = stripped.startsWith("/") ? stripped : `/${stripped}`;
+      return withSlash.replace(/\/+/g, "/");
+    };
+
+    for (const [k, v] of Object.entries(initialFiles)) {
+      files.set(normalize(k), encoder.encode(v));
+    }
+
+    const notFound = (name: string) => {
+      const NotFoundCtor = errors.NotFound as unknown as new (msg: string) => Error;
+      return new NotFoundCtor(name);
+    };
+
+    return {
+      async copy(source, target) {
+        const data = files.get(normalize(source));
+        if (!data) throw notFound(source);
+        files.set(normalize(target), new Uint8Array(data));
+      },
+      async createDirectory() {},
+      async delete(filename) {
+        files.delete(normalize(filename));
+      },
+      async readDirectory(filename) {
+        const dir = normalize(filename);
+        const prefix = dir === "/" ? "/" : `${dir.replace(/\/$/, "")}/`;
+        const entries: [string, 1][] = [];
+        for (const path of files.keys()) {
+          if (!path.startsWith(prefix)) continue;
+          const rest = path.slice(prefix.length);
+          if (!rest.includes("/") && rest.length > 0) {
+            entries.push([rest, 1]);
+          }
+        }
+        return entries;
+      },
+      async readFile(filename) {
+        const data = files.get(normalize(filename));
+        if (!data) throw notFound(filename);
+        return data;
+      },
+      async readTextFile(filename) {
+        const data = files.get(normalize(filename));
+        if (!data) throw notFound(filename);
+        return decoder.decode(data);
+      },
+      async rename(oldName, newName) {
+        const key = normalize(oldName);
+        const data = files.get(key);
+        if (!data) throw notFound(oldName);
+        files.delete(key);
+        files.set(normalize(newName), data);
+      },
+      async stat(filename) {
+        const path = normalize(filename);
+        if (path === "/") {
+          return { type: 2, ctime: 0, mtime: 0, version: 1, size: 0 };
+        }
+        const data = files.get(path);
+        if (!data) throw notFound(filename);
+        return { type: 1, ctime: 0, mtime: 0, version: 1, size: data.byteLength };
+      },
+      async writeFile(filename, content) {
+        files.set(normalize(filename), typeof content === "string" ? encoder.encode(content) : content);
+      },
+      watch() {
+        return () => {};
+      },
+    };
+  }
+
   interface Props {
     value: string;
     disabled?: boolean;
     ariaLabel?: string;
     onSave?: () => void;
-  }
-
-  type TokenKind = "plain" | "comment" | "meta" | "meta-tag" | "string" | "keyword" | "number" | "fn";
-
-  interface Token {
-    kind: TokenKind;
-    text: string;
   }
 
   let {
@@ -20,215 +170,187 @@
     onSave,
   }: Props = $props();
 
-  let textareaEl = $state<HTMLTextAreaElement>();
-  let preEl = $state<HTMLPreElement>();
-  let gutterEl = $state<HTMLDivElement>();
+  let hostEl = $state<HTMLDivElement>();
+  let ready = $state(false);
+  let loadError = $state("");
 
-  const KEYWORDS = new Set([
-    "async", "await", "break", "case", "catch", "class", "const", "continue",
-    "debugger", "default", "delete", "do", "else", "export", "extends", "false",
-    "finally", "for", "function", "if", "import", "in", "instanceof", "let",
-    "new", "null", "of", "return", "static", "super", "switch", "this", "throw",
-    "true", "try", "typeof", "undefined", "var", "void", "while", "with", "yield",
-  ]);
+  let monacoInstance: Monaco | null = null;
+  let editor: StandaloneEditor | null = null;
+  let model: TextModel | null = null;
+  let syncingFromModel = false;
 
-  function tokenizeLineComment(line: string): Token[] {
-    const metaBoundary = /^(\s*\/\/\s*==\/?UserScript==.*)$/;
-    if (metaBoundary.test(line)) {
-      return [{ kind: "meta", text: line }];
+  const isDarkTheme = () => {
+    const mode = document.documentElement.dataset.theme;
+    if (mode === "dark") return true;
+    if (mode === "light") return false;
+    return window.matchMedia("(prefers-color-scheme: dark)").matches;
+  };
+
+  let cachedMonaco: Promise<Monaco> | null = null;
+  function getMonaco(): Promise<Monaco> {
+    if (!cachedMonaco) {
+      const workspace = new Workspace({
+        name: "whatsgui-userscript",
+        customFS: createMemoryFS({
+          "tsconfig.json": USERSCRIPT_TSCONFIG,
+          "userscript.d.ts": USERSCRIPT_TYPES,
+        }),
+      });
+      cachedMonaco = init({
+        defaultTheme: isDarkTheme() ? "github-dark" : "github-light",
+        themes: [githubDark as TextmateTheme, githubLight as TextmateTheme],
+        langs: [
+          jsGrammar as TextmateGrammar,
+          htmlGrammar as TextmateGrammar,
+          cssGrammar as TextmateGrammar,
+          jsonGrammar as TextmateGrammar,
+        ],
+        workspace,
+        lsp: {
+          formatting: {
+            tabSize: 2,
+            insertSpaces: true,
+          },
+          typescript: {
+            diagnosticsOptions: {
+              validate: true,
+              codesToIgnore: [2307],
+            },
+          },
+        },
+      }).catch((err) => {
+        cachedMonaco = null;
+        throw err;
+      });
     }
-    const metaEntry = /^(\s*\/\/\s*)(@[a-zA-Z0-9_-]+)(.*)$/;
-    const match = metaEntry.exec(line);
-    if (match) {
-      return [
-        { kind: "comment", text: match[1] ?? "" },
-        { kind: "meta-tag", text: match[2] ?? "" },
-        { kind: "meta", text: match[3] ?? "" },
-      ];
-    }
-    return [{ kind: "comment", text: line }];
+    return cachedMonaco;
   }
 
-  function tokenizeCode(source: string): Token[] {
-    const tokens: Token[] = [];
-    const n = source.length;
-    let i = 0;
-
-    const push = (kind: TokenKind, text: string) => {
-      if (!text) return;
-      const last = tokens[tokens.length - 1];
-      if (last && last.kind === kind) {
-        last.text += text;
-      } else {
-        tokens.push({ kind, text });
-      }
-    };
-
-    while (i < n) {
-      const ch = source[i]!;
-      const next = source[i + 1] ?? "";
-
-      // Single-line comment or UserScript metadata line
-      if (ch === "/" && next === "/") {
-        const nl = source.indexOf("\n", i);
-        const end = nl === -1 ? n : nl;
-        const line = source.slice(i, end);
-        for (const t of tokenizeLineComment(line)) push(t.kind, t.text);
-        i = end;
-        continue;
-      }
-
-      // Block comment
-      if (ch === "/" && next === "*") {
-        const close = source.indexOf("*/", i + 2);
-        const end = close === -1 ? n : close + 2;
-        push("comment", source.slice(i, end));
-        i = end;
-        continue;
-      }
-
-      // Strings (", ', `)
-      if (ch === '"' || ch === "'" || ch === "`") {
-        let j = i + 1;
-        while (j < n) {
-          if (source[j] === "\\") {
-            j += 2;
-            continue;
-          }
-          if (source[j] === ch) {
-            j++;
-            break;
-          }
-          if (ch !== "`" && source[j] === "\n") break;
-          j++;
-        }
-        push("string", source.slice(i, j));
-        i = j;
-        continue;
-      }
-
-      // Numbers
-      if (/[0-9]/.test(ch) || (ch === "." && /[0-9]/.test(next))) {
-        let j = i + 1;
-        while (j < n && /[0-9a-fA-FxXoObBn._]/.test(source[j]!)) j++;
-        push("number", source.slice(i, j));
-        i = j;
-        continue;
-      }
-
-      // Identifiers & Keywords
-      if (/[a-zA-Z_$]/.test(ch)) {
-        let j = i + 1;
-        while (j < n && /[a-zA-Z0-9_$]/.test(source[j]!)) j++;
-        const word = source.slice(i, j);
-        if (KEYWORDS.has(word)) {
-          push("keyword", word);
-        } else {
-          let k = j;
-          while (k < n && (source[k] === " " || source[k] === "\t")) k++;
-          push(source[k] === "(" ? "fn" : "plain", word);
-        }
-        i = j;
-        continue;
-      }
-
-      push("plain", ch);
-      i++;
-    }
-
-    // Trailing newline keeps highlight height identical to textarea
-    if (source.endsWith("\n")) {
-      push("plain", " ");
-    }
-    return tokens;
+  function applyTheme() {
+    if (!monacoInstance) return;
+    monacoInstance.editor.setTheme(isDarkTheme() ? "github-dark" : "github-light");
   }
 
-  const tokens = $derived(tokenizeCode(value));
-  const lineCount = $derived(Math.max(1, value.split("\n").length));
-  const lines = $derived(Array.from({ length: lineCount }, (_, idx) => idx + 1));
+  onMount(() => {
+    let disposed = false;
 
-  function syncScroll() {
-    if (!textareaEl) return;
-    if (preEl) {
-      preEl.scrollTop = textareaEl.scrollTop;
-      preEl.scrollLeft = textareaEl.scrollLeft;
-    }
-    if (gutterEl) {
-      gutterEl.scrollTop = textareaEl.scrollTop;
-    }
-  }
+    const themeObserver = new MutationObserver(applyTheme);
+    themeObserver.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ["data-theme"],
+    });
+    const media = window.matchMedia("(prefers-color-scheme: dark)");
+    media.addEventListener("change", applyTheme);
 
-  function handleKeydown(e: KeyboardEvent) {
-    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") {
-      e.preventDefault();
-      onSave?.();
-      return;
-    }
+    void (async () => {
+      try {
+        const monaco = await getMonaco();
+        if (disposed || !hostEl) return;
+        monacoInstance = monaco;
+        applyTheme();
 
-    if (e.key === "Tab" && textareaEl) {
-      e.preventDefault();
-      const start = textareaEl.selectionStart;
-      const end = textareaEl.selectionEnd;
-
-      if (!e.shiftKey && start === end) {
-        const nextVal = value.slice(0, start) + "  " + value.slice(end);
-        value = nextVal;
-        requestAnimationFrame(() => {
-          textareaEl?.setSelectionRange(start + 2, start + 2);
-          syncScroll();
+        const modelUri = monaco.Uri.parse("file:///userscript.user.js");
+        monaco.editor.getModel(modelUri)?.dispose();
+        model = monaco.editor.createModel(value, "javascript", modelUri);
+        editor = monaco.editor.create(hostEl, {
+          model,
+          theme: isDarkTheme() ? "github-dark" : "github-light",
+          ariaLabel,
+          automaticLayout: true,
+          minimap: { enabled: false },
+          fontFamily: "var(--font-mono)",
+          fontSize: 12.5,
+          lineHeight: 20,
+          tabSize: 2,
+          insertSpaces: true,
+          scrollBeyondLastLine: false,
+          wordWrap: "off",
+          padding: { top: 8, bottom: 8 },
+          readOnly: disabled,
+          fixedOverflowWidgets: true,
+          quickSuggestions: { other: true, comments: false, strings: true },
+          suggestOnTriggerCharacters: true,
+          acceptSuggestionOnEnter: "on",
+          tabCompletion: "on",
+          wordBasedSuggestions: "currentDocument",
+          parameterHints: { enabled: true },
+          hover: { enabled: true },
+          snippetSuggestions: "inline",
+          autoClosingBrackets: "always",
+          autoClosingQuotes: "always",
+          suggest: {
+            showKeywords: true,
+            showSnippets: true,
+            showMethods: true,
+            showFunctions: true,
+            showConstructors: true,
+            showFields: true,
+            showVariables: true,
+            showClasses: true,
+            showInterfaces: true,
+            showModules: true,
+            showProperties: true,
+            showConstants: true,
+          },
         });
-        return;
-      }
 
-      // Indent or unindent selected lines
-      const lineStart = value.lastIndexOf("\n", start - 1) + 1;
-      const block = value.slice(lineStart, end);
-      const blockLines = block.split("\n");
-      let deltaFirst = 0;
-      let deltaTotal = 0;
-      const updated = blockLines.map((ln, idx) => {
-        if (e.shiftKey) {
-          const remove = ln.startsWith("  ") ? 2 : ln.startsWith("\t") || ln.startsWith(" ") ? 1 : 0;
-          if (idx === 0) deltaFirst = -remove;
-          deltaTotal -= remove;
-          return ln.slice(remove);
+        model.onDidChangeContent(() => {
+          if (!model) return;
+          const next = model.getValue();
+          if (next !== value) {
+            syncingFromModel = true;
+            value = next;
+            syncingFromModel = false;
+          }
+        });
+
+        editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS, () => {
+          onSave?.();
+        });
+
+        ready = true;
+      } catch (err) {
+        if (!disposed) {
+          loadError = err instanceof Error ? err.message : String(err);
         }
-        if (idx === 0) deltaFirst = 2;
-        deltaTotal += 2;
-        return "  " + ln;
-      });
-      value = value.slice(0, lineStart) + updated.join("\n") + value.slice(end);
-      requestAnimationFrame(() => {
-        const nextStart = Math.max(lineStart, start + deltaFirst);
-        const nextEnd = Math.max(nextStart, end + deltaTotal);
-        textareaEl?.setSelectionRange(nextStart, nextEnd);
-        syncScroll();
-      });
+      }
+    })();
+
+    return () => {
+      disposed = true;
+      themeObserver.disconnect();
+      media.removeEventListener("change", applyTheme);
+      editor?.dispose();
+      model?.dispose();
+      editor = null;
+      model = null;
+    };
+  });
+
+  $effect(() => {
+    if (!model || syncingFromModel) return;
+    if (value !== model.getValue()) {
+      model.setValue(value);
     }
-  }
+  });
+
+  $effect(() => {
+    editor?.updateOptions({ readOnly: disabled });
+  });
 </script>
 
-<div class="code-editor-shell" class:disabled>
-  <div class="code-editor-gutter" bind:this={gutterEl} aria-hidden="true">
-    {#each lines as num (num)}
-      <div class="code-editor-line-num">{num}</div>
-    {/each}
-  </div>
-
-  <div class="code-editor-stage">
-    <pre class="code-editor-highlight" bind:this={preEl} aria-hidden="true"><code>{#each tokens as tok, i (i)}<span class="tok-{tok.kind}">{tok.text}</span>{/each}</code></pre>
-    <textarea
-      class="code-editor-input"
-      bind:this={textareaEl}
-      bind:value
-      onscroll={syncScroll}
-      onkeydown={handleKeydown}
-      spellcheck="false"
-      autocomplete="off"
-      autocapitalize="off"
-      {disabled}
-      aria-label={ariaLabel}
-      required
-    ></textarea>
-  </div>
+<div class="monaco-shell">
+  {#if loadError}
+    <div class="status-badge error" role="alert">
+      <span>Gagal memuat editor: {loadError}</span>
+    </div>
+  {:else}
+    {#if !ready}
+      <div class="monaco-loading">
+        <span class="loading-spinner"></span>
+        <span>Memuat editor Monaco…</span>
+      </div>
+    {/if}
+    <div class="monaco-host" class:ready bind:this={hostEl}></div>
+  {/if}
 </div>
