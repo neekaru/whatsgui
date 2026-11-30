@@ -24,6 +24,10 @@ const (
 	maxGMValueBytes    = 512 << 10
 	maxGMRequestBytes  = 2 << 20
 	maxGMResponseBytes = 10 << 20
+	// MaxLineBytes is the largest line the profile pipe carries: a dialog
+	// backdrop or photo notification, and the escaping around a userscript
+	// payload. Both ends of the pipe must scan this far.
+	MaxLineBytes = 32 << 20
 )
 
 // gmStorage persists per-userscript key-value pairs as JSON inside the profile root.

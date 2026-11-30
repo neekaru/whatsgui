@@ -648,6 +648,10 @@ body {
   display: flex;
   flex-direction: column;
   width: calc(100vw - 32px);
+  /* inset:0 + margin:auto centers, but auto height would stretch to the full
+     viewport. fit-content keeps small dialogs snug; max-height still caps and
+     .modal-body scrolls. No transform: it would break Monaco's fixed widgets. */
+  height: fit-content;
   max-height: calc(100vh - 32px);
   border-radius: var(--r-md);
   border: 1px solid var(--line-strong);
@@ -1555,6 +1559,18 @@ body {
   min-height: 0;
   overflow: hidden;
   background: var(--panel-2);
+}
+
+/* The profile runs in a child window over this element; a dialog hides the
+   child, so this still of its page shows instead of an empty background. */
+.view-backdrop {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: top center;
+  pointer-events: none;
 }
 
 .viewport-placeholder {

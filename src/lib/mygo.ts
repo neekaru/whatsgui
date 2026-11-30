@@ -266,6 +266,13 @@ export const Workspace = {
   setUserscriptEnabled: bind<[string, boolean], Userscript[]>("Workspace.SetUserscriptEnabled", (id: string, enabled: boolean) => [id, enabled]),
   /** ShowDownload shows a download in Explorer, selected in its folder. */
   showDownload: bind<[string], void>("Workspace.ShowDownload", (id: string) => [id]),
+  /**
+   * Snapshot returns a JPEG data URL of the active profile's page. The profile
+   * runs in a child window that the shell hides behind a dialog, so the dialog
+   * needs this still to show the page instead of an empty background. It returns
+   * "" when no profile runs, without starting one.
+   */
+  snapshot: bind<[], string>("Workspace.Snapshot", () => []),
   state: bind<[], State>("Workspace.State", () => []),
   /** Userscripts lists all userscripts stored in the workspace directory. */
   userscripts: bind<[], Userscript[]>("Workspace.Userscripts", () => []),

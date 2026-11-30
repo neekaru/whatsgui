@@ -3,6 +3,7 @@ package workspace
 import (
 	"bufio"
 	"crypto/rand"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -560,6 +561,27 @@ func (w *Workspace) SetMediaDevices(audioID, videoID string) error {
 	return err
 }
 
+// Snapshot returns a JPEG data URL of the active profile's page. The profile
+// runs in a child window that the shell hides behind a dialog, so the dialog
+// needs this still to show the page instead of an empty background. It returns
+// "" when no profile runs, without starting one.
+func (w *Workspace) Snapshot() (string, error) {
+	w.mu.Lock()
+	p := w.processes[w.data.ActiveID]
+	w.mu.Unlock()
+	if p == nil {
+		return "", nil
+	}
+	msg, err := w.request(p, profile.Command{Action: "snapshot"})
+	if err != nil {
+		return "", err
+	}
+	if len(msg.Image) == 0 {
+		return "", errors.New("tangkapan layar profil kosong")
+	}
+	return "data:image/jpeg;base64," + base64.StdEncoding.EncodeToString(msg.Image), nil
+}
+
 // activeProcess returns the worker of the active tab, starting it if needed.
 func (w *Workspace) activeProcess() (*profileProcess, error) {
 	w.mu.Lock()
@@ -675,6 +697,9 @@ func (w *Workspace) start(id string) error {
 	ready := make(chan uintptr, 1)
 	go func() {
 		scanner := bufio.NewScanner(out)
+		// Dialog backdrops and photo notifications exceed the default 64 KiB
+		// token limit the profile side already allows.
+		scanner.Buffer(make([]byte, 0, 64*1024), profile.MaxLineBytes)
 		for scanner.Scan() {
 			var msg profile.Message
 			if json.Unmarshal(scanner.Bytes(), &msg) != nil {
@@ -731,19 +756,33 @@ func (w *Workspace) start(id string) error {
 					continue
 				}
 				w.mergeDownloads(id, msg)
+			case "snapshot":
+				if ch, ok := p.replyTo(msg.ID); ok {
+					select {
+					case ch <- msg:
+					default:
+					}
+				}
 			case "dismiss":
 				if n, ok := w.notifications.LoadAndDelete(id + "/" + msg.Token); ok {
 					n.(*mygo.Notification).Close()
 				}
 			}
 		}
+		// A token over MaxLineBytes ends the loop without a message about it,
+		// and the tab would look as if it simply stopped.
+		scanErr := scanner.Err()
 		cmd.Wait()
 		close(p.done)
 		w.clearDownloadPrompts(id)
 		if !w.closing.Load() && !p.stopping.Load() {
 			// No page means no count: a stale number would outlive its tab.
 			w.setUnread(id, 0)
-			WorkerError.Emit(w.window, "Proses tab berhenti. Pilih tab atau Muat ulang untuk membukanya kembali.")
+			if scanErr != nil {
+				WorkerError.Emit(w.window, "Kanal profil terputus: "+scanErr.Error()+". Pilih tab atau Muat ulang untuk membukanya kembali.")
+			} else {
+				WorkerError.Emit(w.window, "Proses tab berhenti. Pilih tab atau Muat ulang untuk membukanya kembali.")
+			}
 		}
 	}()
 	select {

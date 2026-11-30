@@ -1,27 +1,49 @@
-# whatsgui
+# WhatsGUI
 
-## Notification photos
+Desktop WhatsApp Web client for Windows with multiple isolated profiles in one
+window. Go + [MyGo](https://github.com/egoist/mygo) host the app in WebView2;
+Svelte 5 + Bits UI render the shell.
 
-Contact/group pictures supplied through WhatsApp's notification `icon` now
-travel from the page to `NotificationOptions.Image`. Windows displays them as
-the notification's large icon, not a full-size message-photo preview.
+## Features
 
-- The browser converts supported raster images to PNG, at most 128×128 pixels
-  and 24 KiB. High-entropy pictures shrink to 64×64 if needed.
-- Page-owned blobs, PNG/JPEG/WebP data URLs and HTTPS images are loaded in the
-  page under its normal CSP/CORS restrictions. Go never fetches image URLs.
-- Invalid, blocked, oversized or slow pictures fall back to text; image loading
-  has a 1.5-second deadline. Closing while a picture loads cancels its delivery.
-- The wrapper does not write an avatar cache to disk. Windows may retain
-  notification content according to system settings.
-- The 24 KiB bound keeps photo notifications, including maximally escaped
-  allowed text, within the existing 64 KiB profile IPC line limit.
+- **Profiles** — each profile runs the page in its own WebView2 profile, shown
+  as a tab with an unread badge.
+- **Tray** — closing the window hides it to the tray; profiles keep counting
+  messages. Menu: *Buka WhatsApp*, unread total, *Jangan Ganggu* (Do Not
+  Disturb, with an optional daily local-time window), *Keluar*.
+- **Notifications** — photo notifications (see below), custom message/call
+  sounds, and a sticker audio volume control.
+- **Downloads** — per-profile download directory, accept/rename prompt,
+  preview, and *open* / *show in folder*.
+- **Userscripts** — `.user.js` manager with an offline-intellisense Monaco
+  editor (see below).
 
-Checks:
+## Development
+
+Requires Windows, [Bun](https://bun.sh), Go 1.27+, and the WebView2 runtime.
+`mygo-cli` comes from `devDependencies`; NSIS is downloaded on first Windows
+build.
 
 ```sh
-node --test internal/profile/scripts/notification.test.cjs
-CGO_ENABLED=0 go test ./internal/profile -run 'TestNotificationPhotoFitsProfilePipe|TestInvalidNotificationPhotoKeepsText'
+bun install
+bun run generate   # regenerate src/lib/mygo.ts bindings after changing Go exports
+bun run dev        # Vite on :5173 + app window
+bun run build      # typecheck, vite build, then MyGo bundle into build/
+```
+
+`bun run build` writes to `build/<os>-<arch>/`. Releases are built by
+[`.github/workflows/release.yml`](.github/workflows/release.yml) on a `v*` or
+version tag, or via `workflow_dispatch`.
+
+### Checks
+
+Same set CI runs ([`.github/actions/setup-and-verify/action.yml`](.github/actions/setup-and-verify/action.yml)):
+
+```sh
+bun run generate && git diff --exit-code src/lib/mygo.ts
+bun run build:web                                  # typecheck + vite build
+node --test internal/profile/scripts/*.test.cjs    # preload/profile JS
+CGO_ENABLED=0 go vet ./... && CGO_ENABLED=0 go test ./...
 ```
 
 ## Userscripts
@@ -38,7 +60,9 @@ Bundled examples live in [`examples/userscripts/`](examples/userscripts/):
 
 ## Credits & Third-Party Licenses
 
-The `wa-audio-stickers` example ([`examples/userscripts/wa-audio-stickers/`](examples/userscripts/wa-audio-stickers/)) is adapted from [Shirtep/WA-audio-stickers](https://github.com/Shirtep/WA-audio-stickers) and is licensed under the **PolyForm Noncommercial License 1.0.0** (<https://polyformproject.org/licenses/noncommercial/1.0.0>) for noncommercial use only. See [`examples/userscripts/wa-audio-stickers/LICENSE.md`](examples/userscripts/wa-audio-stickers/LICENSE.md) for the full terms.
+- App logo: [JadlionHD](https://github.com/JadlionHD).
+- [mejia-dev/WhatsApp-Notification-Sound-Changer](https://github.com/mejia-dev/WhatsApp-Notification-Sound-Changer) — reference for custom notification and call sounds.
+- [vinikjkkj/wa-diff](https://github.com/vinikjkkj/wa-diff) — reference for WhatsApp Web internals used in the sticker volume research.
+- [Shirtep/WA-audio-stickers](https://github.com/Shirtep/WA-audio-stickers) — the `wa-audio-stickers` example ([`examples/userscripts/wa-audio-stickers/`](examples/userscripts/wa-audio-stickers/)) is adapted from it under the **PolyForm Noncommercial License 1.0.0** (<https://polyformproject.org/licenses/noncommercial/1.0.0>), noncommercial use only. See [`examples/userscripts/wa-audio-stickers/LICENSE.md`](examples/userscripts/wa-audio-stickers/LICENSE.md).
 
 > Required Notice: Copyright Shirtep (https://github.com/Shirtep/WA-audio-stickers)
-

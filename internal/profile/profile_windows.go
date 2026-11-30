@@ -226,6 +226,10 @@ func (w *worker) readCommands() {
 		switch cmd.Action {
 		case "reload":
 			w.page.Reload()
+		case "snapshot":
+			// The workspace shows the result behind its dialogs before hiding
+			// this window, so it must not hold up reload or quit.
+			go w.snapshot(cmd)
 		case "theme":
 			w.themeMu.Lock()
 			w.theme = cmd.Theme
@@ -386,6 +390,28 @@ func (w *worker) applySounds() {
 		ctx, cancel := context.WithTimeout(w.ctx, 5*time.Second)
 		_, _ = page.EvalContext(ctx, script)
 		cancel()
+	}
+}
+
+// snapshot captures the page for the workspace's dialog backdrop. The child
+// window is hidden while a dialog is open, so the shell paints this still
+// behind the overlay instead of its own empty background.
+func (w *worker) snapshot(cmd Command) {
+	msg := Message{Kind: "snapshot", ID: cmd.ID}
+	if w.page == nil {
+		msg.Err = "halaman profil belum siap"
+		_ = w.conn.send(msg)
+		return
+	}
+	capture, err := w.page.Window().CapturePage()
+	if err == nil {
+		msg.Image, err = backdropJPEG(capture)
+	}
+	if err != nil {
+		msg.Image, msg.Err = nil, err.Error()
+	}
+	if sendErr := w.conn.send(msg); sendErr != nil {
+		w.report(fmt.Errorf("mengirim tangkapan layar profil: %w", sendErr))
 	}
 }
 

@@ -55,6 +55,16 @@
   let target = $state<string | null>(null);
   let iconPickerOpen = $state(false);
   let userscriptsOpen = $state(false);
+  // The profile runs in a child window placed over the shell; a dialog hides
+  // it. This still of the page paints behind the dialog so it never shows an
+  // empty background.
+  let backdrop = $state("");
+  // Child-window bookkeeping lives outside the placement effect: every
+  // workspaceChanged push re-runs it, and a re-run must neither recapture from
+  // the hidden child nor repeat a resize it already sent.
+  let childKey = "";
+  let hiddenFor = "";
+  let captureSeq = 0;
   let maximized = $state(false);
   let settingsOpen = $state(false);
   let settingsTab = $state<SettingsTab>("appearance");
@@ -103,6 +113,9 @@
     return joinPath(promptDir, trimmed);
   });
   const isModalOpen = $derived(settingsOpen || userscriptsOpen || form !== "none" || iconPickerOpen || downloadsOpen || currentPrompt !== null);
+  // A stable primitive, so a workspace push that carries a new object but the
+  // same tab does not re-run the placement effect.
+  const activeTabId = $derived(model.activeId);
   const selectedAudioLabel = $derived.by(() => {
     if (!audioId) return "Default sistem Windows";
     const found = devices?.audio.find((d) => d.id === audioId);
@@ -446,28 +459,78 @@
     }
   });
 
-  // Manage child HWND position and hide it when any modal is open
+  // Manage child HWND position and hide it behind dialogs. The child window
+  // paints over the shell, so hiding it leaves the dialog on an empty
+  // background; a still of the page, captured first, stands in for it.
   $effect(() => {
     const el = view;
-    const activeId = model.activeId;
+    const activeId = activeTabId;
     const modalActive = isModalOpen;
     if (!el) return;
 
-    let key = "";
-    const report = () => {
+    let cancelled = false;
+    const apply = (hide: boolean) => {
       const rect = el.getBoundingClientRect();
-      const width = modalActive ? 0 : Math.round(rect.width);
-      const height = modalActive ? 0 : Math.round(rect.height);
-      if (!modalActive && (!width || !height)) return;
+      const width = hide ? 0 : Math.round(rect.width);
+      const height = hide ? 0 : Math.round(rect.height);
+      if (!hide && (!width || !height)) return;
       const x = Math.round(rect.left);
       const y = Math.round(rect.top);
       const scale = window.devicePixelRatio;
-      const next = `${activeId}|${x}|${y}|${width}|${height}|${scale}|${modalActive}`;
-      if (next === key) return;
-      key = next;
+      const next = `${activeId}|${x}|${y}|${width}|${height}|${scale}|${hide}`;
+      if (next === childKey) return;
+      childKey = next;
       void Workspace.resize({ x, y, width, height, scale }).catch((e: unknown) => {
         error = reason(e);
       });
+    };
+
+    const capture = (needed: string) => {
+      // A tab switch while a dialog is open leaves this tab hidden at 0×0;
+      // showing it first is what makes its page paint for the capture.
+      if (hiddenFor && hiddenFor !== needed) {
+        hiddenFor = "";
+        apply(false);
+      }
+      const token = ++captureSeq;
+      const release = (still: string) => {
+        if (cancelled || token !== captureSeq) return;
+        if (still) backdrop = still;
+        hiddenFor = needed;
+        // The image must paint before the child hides, or the dialog shows
+        // the empty background for a frame.
+        void tick().then(() => {
+          if (cancelled || token !== captureSeq) return;
+          apply(true);
+        });
+      };
+      const deadline = window.setTimeout(() => release(""), 1500);
+      void Workspace.snapshot()
+        .then((still) => {
+          window.clearTimeout(deadline);
+          release(still ?? "");
+        })
+        .catch(() => {
+          window.clearTimeout(deadline);
+          release("");
+        });
+    };
+
+    const report = () => {
+      if (!modalActive) {
+        hiddenFor = "";
+        apply(false);
+        return;
+      }
+      const needed = activeId || "";
+      if (!needed) return; // no profile means nothing to hide or show
+      // Skip when this tab is already hidden under its still; a re-run of the
+      // effect must not capture from the child it already hid.
+      if (hiddenFor === needed) {
+        apply(true);
+        return;
+      }
+      capture(needed);
     };
 
     const observer = new ResizeObserver(report);
@@ -489,6 +552,7 @@
     report();
 
     return () => {
+      cancelled = true;
       observer.disconnect();
       window.removeEventListener("resize", report);
       window.visualViewport?.removeEventListener("resize", report);
@@ -1487,6 +1551,10 @@
     aria-label={active ? active.name : "Tampilan profil"}
     bind:this={view}
   >
+    {#if backdrop && isModalOpen}
+      <!-- Stands in for the child window while a dialog hides it. -->
+      <img class="view-backdrop" src={backdrop} alt="" aria-hidden="true" />
+    {/if}
     {#if loading}
       <div class="viewport-placeholder">
         <span class="loading-spinner"></span>

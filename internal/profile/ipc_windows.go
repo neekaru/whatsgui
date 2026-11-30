@@ -10,7 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"image"
-	_ "image/jpeg"
+	"image/jpeg"
 	_ "image/png"
 	"io"
 	"net/url"
@@ -87,7 +87,7 @@ type connection struct {
 
 func newConnection(input io.Reader, output io.Writer) *connection {
 	scanner := bufio.NewScanner(input)
-	scanner.Buffer(make([]byte, 0, 64*1024), 32*1024*1024)
+	scanner.Buffer(make([]byte, 0, 64*1024), MaxLineBytes)
 	return &connection{input: scanner, output: json.NewEncoder(output)}
 }
 
@@ -128,7 +128,7 @@ func (c *connection) receive() (Command, error) {
 		if !validUserscripts(cmd.Userscripts) {
 			return cmd, errors.New("daftar userscript tidak valid")
 		}
-	case "reload", "quit", "devtools":
+	case "reload", "quit", "devtools", "snapshot":
 	case "click":
 		if len(cmd.Token) > 128 {
 			return cmd, errors.New("token notifikasi terlalu panjang")
@@ -191,6 +191,44 @@ func (b *ProfileBridge) Notify(title, body, token string, silent bool, encodedIm
 		Kind: "notify", Title: title, Body: body, Token: token, Silent: silent,
 		Image: notificationImage(encodedImage),
 	})
+}
+
+// maxBackdropBytes bounds the capture the workspace re-reads for every dialog.
+const maxBackdropBytes = 320 << 10
+
+// backdropJPEG turns a page capture into a small JPEG for the workspace's
+// dialog backdrop. The child window is hidden while a dialog is open, so the
+// shell needs a picture of the page to show behind it.
+func backdropJPEG(capture []byte) ([]byte, error) {
+	src, _, err := image.Decode(bytes.NewReader(capture))
+	if err != nil {
+		return nil, err
+	}
+	bounds := src.Bounds()
+	width, height := bounds.Dx(), bounds.Dy()
+	if width < 1 || height < 1 {
+		return nil, errors.New("tangkapan layar profil kosong")
+	}
+	const maxWidth = 960
+	if width > maxWidth {
+		height = max(1, height*maxWidth/width)
+		width = maxWidth
+	}
+	dst := image.NewRGBA(image.Rect(0, 0, width, height))
+	for y := range height {
+		sourceY := bounds.Min.Y + y*bounds.Dy()/height
+		for x := range width {
+			dst.Set(x, y, src.At(bounds.Min.X+x*bounds.Dx()/width, sourceY))
+		}
+	}
+	var out bytes.Buffer
+	if err := jpeg.Encode(&out, dst, &jpeg.Options{Quality: 62}); err != nil {
+		return nil, err
+	}
+	if out.Len() > maxBackdropBytes {
+		return nil, errors.New("tangkapan layar profil terlalu besar")
+	}
+	return out.Bytes(), nil
 }
 
 // This boundary accepts only the small PNG/JPEG thumbnails produced by notification.js.
