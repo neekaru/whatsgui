@@ -477,7 +477,7 @@ func previewPath(dir, name string) string {
 }
 
 // shortDownloadSource formats a download URL into a concise, bounded label
-// safe for the 64 KiB profile IPC line limit.
+// safe for the profile IPC line limit (MaxLineBytes).
 func shortDownloadSource(raw string) string {
 	if strings.HasPrefix(raw, "data:") {
 		return "Data tersemat WhatsApp"

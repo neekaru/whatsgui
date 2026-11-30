@@ -486,12 +486,6 @@
     };
 
     const capture = (needed: string) => {
-      // A tab switch while a dialog is open leaves this tab hidden at 0×0;
-      // showing it first is what makes its page paint for the capture.
-      if (hiddenFor && hiddenFor !== needed) {
-        hiddenFor = "";
-        apply(false);
-      }
       const token = ++captureSeq;
       const release = (still: string) => {
         if (cancelled || token !== captureSeq) return;
@@ -524,9 +518,10 @@
       }
       const needed = activeId || "";
       if (!needed) return; // no profile means nothing to hide or show
-      // Skip when this tab is already hidden under its still; a re-run of the
-      // effect must not capture from the child it already hid.
-      if (hiddenFor === needed) {
+      // Already hidden under a still: keep it, even when the active tab
+      // changed. Capturing needs a shown child, and re-showing one races the
+      // resize against the capture, so the previous still stands in.
+      if (hiddenFor) {
         apply(true);
         return;
       }

@@ -324,7 +324,8 @@ html.__workspace-blur-fallback #app:hover { filter: none; }`;
   if (location.origin !== 'https://web.whatsapp.com' || window !== window.top) return;
   const notifications = new Map();
   let sequence = 0;
-  // Keep PNG bytes <= 24 KiB, so even escaped text fits the 64 KiB IPC line.
+  // Keep PNG bytes <= 24 KiB: small enough for a photo notification, well
+  // inside the profile IPC line limit (MaxLineBytes) even with escaped text.
   const notificationImage = (source) => new Promise((resolve) => {
     if (!source || source.length > 512 * 1024) return resolve('');
     let url;
