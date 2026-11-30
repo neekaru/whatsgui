@@ -44,9 +44,25 @@
       v.playsInline = true;
       v.preload = "auto";
       const url = URL.createObjectURL(file);
-      const timer = setTimeout(() => reject(new Error("Waktu habis saat memuat video")), 30000);
-      v.onloadeddata = async () => {
+      let settled = false;
+      const cleanup = () => {
         clearTimeout(timer);
+        v.onloadeddata = null;
+        v.onerror = null;
+        URL.revokeObjectURL(url);
+        v.removeAttribute("src");
+        v.load();
+      };
+      const timer = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        reject(new Error("Waktu habis saat memuat video"));
+      }, 30000);
+      v.onloadeddata = async () => {
+        if (settled) return;
+        clearTimeout(timer);
+        v.onloadeddata = null;
         // Algunos videos recortados conservan marcas de tiempo que no empiezan en 0
         // (p. ej. empiezan en 130 s). Chrome se posiciona en el primer cuadro: ese es el desfase.
         v._waasOffset = Number.isFinite(v.currentTime) ? v.currentTime : 0;
@@ -68,12 +84,17 @@
           if (!(v.duration > d + 0.01)) break;
         }
         await seekWait(v._waasOffset);
+        if (settled) return;
+        settled = true;
+        v.onerror = null;
         if (v.duration !== initialDuration) log("info", "video:duracion-corregida", { inicial: initialDuration, final: v.duration, desfase: v._waasOffset });
         resolve(v);
       };
       v.onerror = () => {
-        clearTimeout(timer);
+        if (settled) return;
+        settled = true;
         const e = v.error;
+        cleanup();
         reject(new Error("Browser gagal membaca video" + (e ? ` (kode ${e.code}: ${e.message || "format tidak didukung"})` : "")));
       };
       v.src = url;
@@ -189,17 +210,22 @@
     const snap = makeSnapper(side, mode);
     const maxT = Math.max(0, v.duration - 0.001);
     const slots = [];
-    for (let i = 0; i < n; i++) {
-      checkAbort(signal);
-      // Se toma el cuadro en la mitad de cada intervalo: si el salto cae justo en el borde entre
-      // dos cuadros, el navegador a veces devuelve el anterior y se pierden cuadros.
-      await seek(v, Math.min(t0 + (i + 0.5) / fps, maxT));
-      const s = snap(v);
-      s.used = true;
-      slots.push(s);
-      if (onProgress && (i % 5 === 0 || i === n - 1)) onProgress(`Membaca frame ${i + 1}/${n}`, (i + 1) / n);
+    try {
+      for (let i = 0; i < n; i++) {
+        checkAbort(signal);
+        // Se toma el cuadro en la mitad de cada intervalo: si el salto cae justo en el borde entre
+        // dos cuadros, el navegador a veces devuelve el anterior y se pierden cuadros.
+        await seek(v, Math.min(t0 + (i + 0.5) / fps, maxT));
+        const s = snap(v);
+        s.used = true;
+        slots.push(s);
+        if (onProgress && (i % 5 === 0 || i === n - 1)) onProgress(`Membaca frame ${i + 1}/${n}`, (i + 1) / n);
+      }
+      return { slots, presented: n };
+    } catch (e) {
+      for (const s of slots) s.bmpPromise.then((b) => b.close()).catch(() => {});
+      throw e;
     }
-    return { slots, presented: n };
   }
 
   // Por defecto se salta cuadro por cuadro: es más lento pero exacto (cada instante recibe su cuadro).
@@ -229,9 +255,17 @@
       // Resolver los bitmaps y deduplicar referencias.
       const frames = [];
       const cache = new Map();
-      for (const s of res.slots) {
-        if (!cache.has(s)) cache.set(s, { bmp: await s.bmpPromise, fp: s.fp });
-        frames.push(cache.get(s));
+      try {
+        for (const s of res.slots) {
+          if (!cache.has(s)) cache.set(s, { bmp: await s.bmpPromise, fp: s.fp });
+          frames.push(cache.get(s));
+        }
+      } catch (e) {
+        release({ frames: [...cache.values()] });
+        for (const s of new Set(res.slots)) {
+          if (!cache.has(s)) s.bmpPromise.then((b) => b.close()).catch(() => {});
+        }
+        throw e;
       }
       let unique = 0;
       for (let i = 0; i < frames.length; i++) if (i === 0 || !sameBytes(frames[i].fp, frames[i - 1].fp)) unique++;
@@ -323,6 +357,9 @@
         byIndex.set(needed[j], { bmp: await s.bmpPromise, fp: s.fp });
         if (onProgress && (j % 5 === 0 || j === needed.length - 1)) onProgress(`Membaca frame GIF ${j + 1}/${needed.length}`, (j + 1) / needed.length);
       }
+    } catch (e) {
+      release({ frames: [...byIndex.values()] });
+      throw e;
     } finally {
       dec.close();
     }
@@ -828,60 +865,67 @@
     const captured = visual.kind === "gif"
       ? await captureAnimation(visual.file, capDur, captureFps, captureSide, mode, capProg, signal)
       : await captureFrames(visual.file, visual.start || 0, capDur, captureFps, captureSide, mode, capProg, signal);
-    const frames = fitTimeline(captured, capDur, dur, captureFps, fit);
-    const sides = SIDES.filter((x) => x <= captureSide);
-    const fpsList = FPS_LIST.filter((x) => x <= captureFps);
-    // Cuadros distintos para cada fps (los repetidos se fusionan y casi no pesan).
-    const distinct = {};
-    for (const f of fpsList) {
-      const p = plan(frames.length, dur, f, captureFps);
-      let d = 0;
-      for (let k = 0; k < p.length; k++) {
-        const a = frames[p[k].idx], b = k ? frames[p[k - 1].idx] : null;
-        if (!b || (a !== b && !sameBytes(a.fp, b.fp))) d++;
+    let frames = null;
+    try {
+      frames = fitTimeline(captured, capDur, dur, captureFps, fit);
+      const sides = SIDES.filter((x) => x <= captureSide);
+      const fpsList = FPS_LIST.filter((x) => x <= captureFps);
+      // Cuadros distintos para cada fps (los repetidos se fusionan y casi no pesan).
+      const distinct = {};
+      for (const f of fpsList) {
+        const p = plan(frames.length, dur, f, captureFps);
+        let d = 0;
+        for (let k = 0; k < p.length; k++) {
+          const a = frames[p[k].idx], b = k ? frames[p[k - 1].idx] : null;
+          if (!b || (a !== b && !sameBytes(a.fp, b.fp))) d++;
+        }
+        distinct[f] = d;
       }
-      distinct[f] = d;
-    }
-    // Muestra: hasta 24 cuadros distintos repartidos por el tramo, con un desplazamiento
-    // irregular para no coincidir con contenidos que se repiten en ciclos (p. ej. cada segundo).
-    const uniq = [];
-    for (let i = 0; i < frames.length; i++) if (!i || (frames[i] !== frames[i - 1] && !sameBytes(frames[i].fp, frames[i - 1].fp))) uniq.push(frames[i]);
-    const M = Math.min(24, uniq.length);
-    const sample = Array.from({ length: M }, (_, i) => uniq[Math.min(uniq.length - 1, Math.floor(((i + ((i * 0.618) % 1)) * uniq.length) / M))]);
-    const sampleBytes = {};
-    let done = 0;
-    for (const side of sides) {
-      const canvas = new OffscreenCanvas(side, side);
-      const ctx = canvas.getContext("2d");
-      sampleBytes[side] = {};
-      for (const q of [Q_BY_SIDE[side], 0.35, Q_MIN]) {
-        if (sampleBytes[side][q] != null) continue;
-        let sum = 0;
-        for (const f of sample) { checkAbort(signal); sum += (await encodeStaticFrame(f.bmp, q, canvas, ctx)).payload.length; }
-        sampleBytes[side][q] = sum / sample.length;
+      // Muestra: hasta 24 cuadros distintos repartidos por el tramo, con un desplazamiento
+      // irregular para no coincidir con contenidos que se repiten en ciclos (p. ej. cada segundo).
+      const uniq = [];
+      for (let i = 0; i < frames.length; i++) if (!i || (frames[i] !== frames[i - 1] && !sameBytes(frames[i].fp, frames[i - 1].fp))) uniq.push(frames[i]);
+      const M = Math.min(24, uniq.length);
+      const sample = Array.from({ length: M }, (_, i) => uniq[Math.min(uniq.length - 1, Math.floor(((i + ((i * 0.618) % 1)) * uniq.length) / M))]);
+      const sampleBytes = {};
+      let done = 0;
+      for (const side of sides) {
+        const canvas = new OffscreenCanvas(side, side);
+        const ctx = canvas.getContext("2d");
+        sampleBytes[side] = {};
+        for (const q of [Q_BY_SIDE[side], 0.35, Q_MIN]) {
+          if (sampleBytes[side][q] != null) continue;
+          let sum = 0;
+          for (const f of sample) { checkAbort(signal); sum += (await encodeStaticFrame(f.bmp, q, canvas, ctx)).payload.length; }
+          sampleBytes[side][q] = sum / sample.length;
+        }
+        prog("Menghitung opsi…", 0.8 + (0.2 * ++done) / sides.length);
       }
-      prog("Menghitung opsi…", 0.8 + (0.2 * ++done) / sides.length);
+      const overhead = 32; // cabecera ANMF + chunk
+      const cells = [];
+      for (const side of SIDES) for (const fps of FPS_LIST) {
+        if (!sampleBytes[side] || distinct[fps] == null) { cells.push({ side, fps, estado: "fuera" }); continue; }
+        const n = distinct[fps];
+        const est = (sampleBytes[side][Q_BY_SIDE[side]] + overhead) * n + 400;
+        const estMin = (sampleBytes[side][Q_MIN] + overhead) * n + 400;
+        const estado = est <= SAFE_BYTES ? "ok" : estMin <= SAFE_BYTES ? "baja" : "no";
+        cells.push({ side, fps, est: Math.round(est), estMin: Math.round(estMin), estado, score: score(side, fps) });
+      }
+      const pick = (st) => cells.filter((c) => c.estado === st).sort((x, y) => y.score - x.score)[0];
+      const auto = pick("ok") || pick("baja") || null;
+      const an = { ...base, frames, captureFps, captureSide, sampleBytes, distinct, cells, auto, ms: Math.round(performance.now() - t0) };
+      log("info", "analizar:resultado", {
+        ms: an.ms, captureFps, captureSide, distintos: distinct, muestra: M,
+        auto: auto && { side: auto.side, fps: auto.fps, est: auto.est, estado: auto.estado },
+        caben: cells.filter((c) => c.estado === "ok").length, conMenosCalidad: cells.filter((c) => c.estado === "baja").length,
+      });
+      prog("Opsi siap", 1);
+      return an;
+    } catch (e) {
+      release({ frames: frames || captured });
+      if (frames && frames !== captured) release({ frames: captured });
+      throw e;
     }
-    const overhead = 32; // cabecera ANMF + chunk
-    const cells = [];
-    for (const side of SIDES) for (const fps of FPS_LIST) {
-      if (!sampleBytes[side] || distinct[fps] == null) { cells.push({ side, fps, estado: "fuera" }); continue; }
-      const n = distinct[fps];
-      const est = (sampleBytes[side][Q_BY_SIDE[side]] + overhead) * n + 400;
-      const estMin = (sampleBytes[side][Q_MIN] + overhead) * n + 400;
-      const estado = est <= SAFE_BYTES ? "ok" : estMin <= SAFE_BYTES ? "baja" : "no";
-      cells.push({ side, fps, est: Math.round(est), estMin: Math.round(estMin), estado, score: score(side, fps) });
-    }
-    const pick = (st) => cells.filter((c) => c.estado === st).sort((x, y) => y.score - x.score)[0];
-    const auto = pick("ok") || pick("baja") || null;
-    const an = { ...base, frames, captureFps, captureSide, sampleBytes, distinct, cells, auto, ms: Math.round(performance.now() - t0) };
-    log("info", "analizar:resultado", {
-      ms: an.ms, captureFps, captureSide, distintos: distinct, muestra: M,
-      auto: auto && { side: auto.side, fps: auto.fps, est: auto.est, estado: auto.estado },
-      caben: cells.filter((c) => c.estado === "ok").length, conMenosCalidad: cells.filter((c) => c.estado === "baja").length,
-    });
-    prog("Opsi siap", 1);
-    return an;
   }
 
   function release(an) {
