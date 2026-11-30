@@ -4,7 +4,7 @@ const vm = require('node:vm');
 const fs = require('node:fs');
 const path = require('node:path');
 
-const script = fs.readFileSync(path.join(__dirname, 'appearance.js'), 'utf8');
+const script = require('./section.cjs').load('appearance.js');
 
 function page({ theme = 'system', dark = false, ready = true } = {}) {
   const values = new Map();

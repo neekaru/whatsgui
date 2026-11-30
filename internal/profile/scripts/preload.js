@@ -1,0 +1,1015 @@
+// --- passive_events.js ---
+(() => {
+  if (location.origin !== 'https://web.whatsapp.com') return;
+
+  const native = EventTarget.prototype.addEventListener;
+  // Idempotent: this preload may be loaded by more than one document/iframe.
+  if (native.__workspaceNonPassiveReact) return;
+
+  // React delegates these three to its root container with `passive: true`, so
+  // a component's onWheel/onTouchStart/onTouchMove cannot cancel the default
+  // (Chrome warns "Unable to preventDefault inside passive event listener").
+  const install = function (type, listener, options) {
+    if (
+      (type === 'wheel' || type === 'touchstart' || type === 'touchmove') &&
+      options?.passive === true &&
+      // React marks both application and portal containers before registration.
+      Object.keys(this).some(key => key.startsWith('_reactListening') || key.startsWith('__reactContainer$'))
+    ) {
+      // Preserve inherited capture/once/signal options as well as listener identity.
+      options = Object.create(options, { passive: { value: false } });
+    }
+    return native.call(this, type, listener, options);
+  };
+
+  Object.defineProperty(install, '__workspaceNonPassiveReact', { value: true });
+
+  EventTarget.prototype.addEventListener = install;
+})();
+
+// --- preload_guard.js ---
+(() => {
+  if (location.origin !== 'https://web.whatsapp.com' || window !== window.top) return;
+  if (window.__workspacePreloadGuardInstalled) return;
+  window.__workspacePreloadGuardInstalled = true;
+
+  const isWhatsAppStaticAsset = (rawHref) => {
+    if (!rawHref) return false;
+    try {
+      const url = new URL(String(rawHref), location.href);
+      return /(^|\.)whatsapp\.net$/i.test(url.hostname) && url.pathname.includes('/rsrc.php');
+    } catch {
+      return false;
+    }
+  };
+
+  // Convert redundant WhatsApp static rsrc.php link preloads into prefetch before
+  // insertion so Chromium does not spam unused-preload console warnings.
+  const normalizePreloadLink = (node) => {
+    if (!node || node.nodeType !== 1 || node.tagName !== 'LINK') return;
+    const rel = typeof node.getAttribute === 'function'
+      ? node.getAttribute('rel')
+      : node.rel;
+    if (!rel || !/\bpreload\b/i.test(rel)) return;
+    const href = typeof node.getAttribute === 'function'
+      ? (node.getAttribute('href') || node.href)
+      : node.href;
+    if (!isWhatsAppStaticAsset(href)) return;
+    const nextRel = rel.replace(/\bpreload\b/gi, 'prefetch').trim();
+    if (typeof node.setAttribute === 'function') {
+      nativeSetAttribute.call(node, 'rel', nextRel || 'prefetch');
+    } else {
+      node.rel = nextRel || 'prefetch';
+    }
+  };
+
+  const nativeSetAttribute = Element.prototype.setAttribute;
+  Element.prototype.setAttribute = function (name, value) {
+    if (
+      this.tagName === 'LINK' &&
+      typeof name === 'string' &&
+      name.toLowerCase() === 'rel' &&
+      typeof value === 'string' &&
+      /\bpreload\b/i.test(value)
+    ) {
+      const href = this.getAttribute?.('href') || this.href;
+      if (isWhatsAppStaticAsset(href)) {
+        value = value.replace(/\bpreload\b/gi, 'prefetch').trim() || 'prefetch';
+      }
+    } else if (
+      this.tagName === 'LINK' &&
+      typeof name === 'string' &&
+      name.toLowerCase() === 'href' &&
+      isWhatsAppStaticAsset(value)
+    ) {
+      const rel = this.getAttribute?.('rel') || this.rel;
+      if (rel && /\bpreload\b/i.test(rel)) {
+        nativeSetAttribute.call(this, 'rel', rel.replace(/\bpreload\b/gi, 'prefetch').trim() || 'prefetch');
+      }
+    }
+    return nativeSetAttribute.call(this, name, value);
+  };
+
+  if (typeof HTMLLinkElement !== 'undefined' && HTMLLinkElement.prototype) {
+    const relDesc = Object.getOwnPropertyDescriptor(HTMLLinkElement.prototype, 'rel');
+    if (relDesc?.set && relDesc.configurable) {
+      Object.defineProperty(HTMLLinkElement.prototype, 'rel', {
+        configurable: true,
+        enumerable: relDesc.enumerable,
+        get: relDesc.get,
+        set(value) {
+          if (typeof value === 'string' && /\bpreload\b/i.test(value) && isWhatsAppStaticAsset(this.href)) {
+            value = value.replace(/\bpreload\b/gi, 'prefetch').trim() || 'prefetch';
+          }
+          return relDesc.set.call(this, value);
+        },
+      });
+    }
+    const hrefDesc = Object.getOwnPropertyDescriptor(HTMLLinkElement.prototype, 'href');
+    if (hrefDesc?.set && hrefDesc.configurable) {
+      Object.defineProperty(HTMLLinkElement.prototype, 'href', {
+        configurable: true,
+        enumerable: hrefDesc.enumerable,
+        get: hrefDesc.get,
+        set(value) {
+          const res = hrefDesc.set.call(this, value);
+          if (isWhatsAppStaticAsset(value)) normalizePreloadLink(this);
+          return res;
+        },
+      });
+    }
+  }
+
+  for (const method of ['appendChild', 'insertBefore', 'replaceChild']) {
+    const nativeMethod = Node.prototype[method];
+    if (typeof nativeMethod !== 'function') continue;
+    Node.prototype[method] = function (node, ...rest) {
+      normalizePreloadLink(node);
+      return nativeMethod.call(this, node, ...rest);
+    };
+  }
+
+  if (typeof Element !== 'undefined' && Element.prototype) {
+    for (const method of ['append', 'prepend']) {
+      const nativeMethod = Element.prototype[method];
+      if (typeof nativeMethod !== 'function') continue;
+      Element.prototype[method] = function (...nodes) {
+        for (const node of nodes) normalizePreloadLink(node);
+        return nativeMethod.apply(this, nodes);
+      };
+    }
+  }
+
+  if (typeof MutationObserver === 'function' && document) {
+    const observer = new MutationObserver((mutations) => {
+      for (const mutation of mutations) {
+        for (const node of mutation.addedNodes || []) {
+          normalizePreloadLink(node);
+          if (node?.querySelectorAll) {
+            for (const link of node.querySelectorAll('link[rel~="preload"]')) {
+              normalizePreloadLink(link);
+            }
+          }
+        }
+      }
+    });
+    const root = document.documentElement || document;
+    if (root) {
+      observer.observe(root, { childList: true, subtree: true });
+    }
+  }
+})();
+
+// --- appearance.js ---
+(() => {
+  if (location.origin !== 'https://web.whatsapp.com') return;
+  const config = window.__workspaceAppearance || { theme: 'system', privacyBlur: false };
+
+  const systemTheme = window.matchMedia('(prefers-color-scheme: dark)');
+  let themeContext;
+  let themeObserver;
+  let themeTimer;
+  let searchTimer;
+
+  // ThemeContext updates React, loads theme assets and persists WA preferences.
+  // Writing storage alone leaves the already-rendered UI on its old theme.
+  const findThemeContext = () => {
+    const checked = new Set();
+    for (const element of document.querySelectorAll('*')) {
+      const key = Object.keys(element).find(key =>
+        ['__reactFiber$', '__reactInternalInstance$', '__reactContainer$'].some(prefix => key.startsWith(prefix)));
+      for (let fiber = key && element[key]; fiber && !checked.has(fiber); fiber = fiber.return) {
+        checked.add(fiber);
+        const value = (fiber.memoizedProps || fiber.pendingProps)?.value;
+        if (typeof value?.setTheme === 'function' && typeof value?.setSystemThemeMode === 'function') {
+          return value;
+        }
+      }
+    }
+  };
+
+  const stopThemeSearch = () => {
+    themeObserver?.disconnect();
+    themeObserver = null;
+    clearTimeout(themeTimer);
+    clearTimeout(searchTimer);
+    searchTimer = null;
+  };
+
+  const syncTheme = () => {
+    const wanted = config.theme === 'system' ? (systemTheme.matches ? 'dark' : 'light') : config.theme;
+    themeContext ||= findThemeContext();
+    if (!themeContext || typeof window.require !== 'function') return false;
+    let prefs;
+    let reactDOM;
+    try {
+      prefs = window.require('WAWebUserPrefsGeneral');
+      reactDOM = window.require('ReactDOM');
+    } catch (_) {
+      return false; // The module may not be registered until WhatsApp finishes booting.
+    }
+    if (typeof prefs?.getTheme !== 'function' || typeof prefs?.getSystemThemeMode !== 'function' ||
+        typeof reactDOM?.flushSync !== 'function') {
+      throw new Error('WhatsApp theme API is unavailable');
+    }
+    // Commit each selection before another can hit WA's state-based early return.
+    reactDOM.flushSync(() => {
+      // Resolve system mode ourselves, as ZapZap does, so OS changes update React too.
+      if (prefs.getSystemThemeMode() || themeContext.systemThemeMode) themeContext.setSystemThemeMode(false);
+      if (prefs.getTheme() !== wanted || themeContext.theme !== wanted) themeContext.setTheme(wanted);
+    });
+    stopThemeSearch();
+    return true;
+  };
+
+  const applyTheme = () => {
+    try {
+      if (syncTheme() || themeObserver || !document.documentElement) return;
+      themeObserver = new MutationObserver(() => {
+        if (searchTimer) return;
+        // Timers also run in background profiles, unlike animation frames.
+        searchTimer = setTimeout(() => {
+          searchTimer = null;
+          applyTheme();
+        }, 100);
+      });
+      themeObserver.observe(document.documentElement, { childList: true, subtree: true });
+      // Call popups may never mount ThemeContext; stop scanning without an error.
+      themeTimer = setTimeout(stopThemeSearch, 60000);
+    } catch (error) {
+      stopThemeSearch();
+      console.error('[Workspace theme]', error);
+    }
+  };
+
+  // Seed the bootloader before React is ready; later changes use ThemeContext.
+  const initialTheme = config.theme === 'system' ? (systemTheme.matches ? 'dark' : 'light') : config.theme;
+  localStorage.setItem('theme', JSON.stringify(initialTheme));
+  localStorage.setItem('system-theme-mode', 'false');
+  systemTheme.addEventListener('change', () => {
+    if (config.theme === 'system') applyTheme();
+  });
+
+  const STYLE_ID = '__workspace_privacy_blur';
+  // #pane-side holds the chat list with names and message previews, #main's
+  // header the open chat's name. Each part reveals itself on hover, so the
+  // window can be shared without showing who wrote what.
+  const blurCSS = `
+html.__workspace-blur #pane-side,
+html.__workspace-blur #side header,
+html.__workspace-blur #main header { filter: blur(7px); transition: filter .12s ease-out; }
+html.__workspace-blur #pane-side:hover,
+html.__workspace-blur #side header:hover,
+html.__workspace-blur #main header:hover { filter: none; }
+html.__workspace-blur-fallback #app { filter: blur(12px); transition: filter .12s ease-out; }
+html.__workspace-blur-fallback #app:hover { filter: none; }`;
+
+  const applyBlur = (on) => {
+    const root = document.documentElement;
+    if (!root) return;
+    root.classList.toggle('__workspace-blur', Boolean(on));
+    if (!on) root.classList.remove('__workspace-blur-fallback');
+    let style = document.getElementById(STYLE_ID);
+    if (!on) {
+      style?.remove();
+      return;
+    }
+    if (!style) {
+      style = document.createElement('style');
+      style.id = STYLE_ID;
+      (document.head || root).appendChild(style);
+    }
+    style.textContent = blurCSS;
+  };
+
+  const apply = (next) => {
+    Object.assign(config, next || {});
+    applyTheme();
+    applyBlur(config.privacyBlur);
+  };
+
+  // 'pending' means there is no signed-in UI yet, so nothing is exposed.
+  window.__workspaceBlurState = () => {
+    if (!config.privacyBlur) return 'off';
+    const pane = document.querySelector('#pane-side');
+    if (!pane) return document.querySelector('#main') ? 'drift' : 'pending';
+    const filtered = getComputedStyle(pane).filter;
+    return filtered && filtered !== 'none' ? 'ok' : 'drift';
+  };
+  // Fail closed: when WhatsApp's layout moved, the whole app blurs instead of
+  // pretending the previews are hidden.
+  window.__workspaceBlurFallback = () => {
+    document.documentElement?.classList.add('__workspace-blur-fallback');
+    return true;
+  };
+  window.__workspaceApplyAppearance = apply;
+
+  const start = () => {
+    applyBlur(config.privacyBlur);
+    applyTheme();
+    // WhatsApp rewrites <html>'s class as it switches its own theme; keep ours.
+    new MutationObserver(() => {
+      if (config.privacyBlur && !document.documentElement.classList.contains('__workspace-blur')) {
+        applyBlur(true);
+      }
+    }).observe(document.documentElement, { attributes: true, attributeFilter: ['class'] });
+  };
+
+  if (document.documentElement) start();
+  else document.addEventListener('DOMContentLoaded', start, { once: true });
+})();
+
+// --- notification.js ---
+(() => {
+  if (location.origin !== 'https://web.whatsapp.com' || window !== window.top) return;
+  const notifications = new Map();
+  let sequence = 0;
+  // Keep PNG bytes <= 24 KiB, so even escaped text fits the 64 KiB IPC line.
+  const notificationImage = (source) => new Promise((resolve) => {
+    if (!source || source.length > 512 * 1024) return resolve('');
+    let url;
+    try { url = new URL(source, location.href); } catch { return resolve(''); }
+    if (url.username || url.password ||
+        !['blob:', 'data:', 'https:'].includes(url.protocol) ||
+        (url.protocol === 'blob:' && url.origin !== location.origin) ||
+        (url.protocol === 'data:' && !/^data:image\/(?:png|jpeg|webp);base64,/i.test(url.href))) return resolve('');
+    const image = new Image();
+    const finish = (data = '') => {
+      clearTimeout(timer);
+      image.onload = image.onerror = null;
+      image.src = '';
+      resolve(data);
+    };
+    const timer = setTimeout(() => finish(), 1500);
+    image.crossOrigin = 'anonymous';
+    image.referrerPolicy = 'no-referrer';
+    image.onerror = () => finish();
+    image.onload = () => {
+      try {
+        if (!image.naturalWidth || !image.naturalHeight) return finish();
+        const canvas = document.createElement('canvas');
+        const ctx = canvas.getContext('2d');
+        for (const size of [128, 64]) {
+          canvas.width = canvas.height = size;
+          // Fill the square icon edge-to-edge so non-square group/contact photos do not shrink.
+          const scale = Math.max(size / image.naturalWidth, size / image.naturalHeight);
+          const width = image.naturalWidth * scale;
+          const height = image.naturalHeight * scale;
+          ctx.clearRect(0, 0, size, size);
+          ctx.drawImage(image, (size - width) / 2, (size - height) / 2, width, height);
+          const png = canvas.toDataURL('image/png').split(',')[1];
+          if (png && png.length <= 32 * 1024) return finish(png);
+          ctx.globalCompositeOperation = 'destination-over';
+          ctx.fillStyle = '#111b21';
+          ctx.fillRect(0, 0, size, size);
+          ctx.globalCompositeOperation = 'source-over';
+          const jpeg = canvas.toDataURL('image/jpeg', 0.9).split(',')[1];
+          if (jpeg && jpeg.length <= 32 * 1024) return finish(jpeg);
+        }
+      } catch {
+        // CSP/CORS, a revoked blob or a failed decode must not hide the text.
+      }
+      finish();
+    };
+    image.src = url.href;
+  });
+  class DesktopNotification extends EventTarget {
+    static get permission() { return 'granted'; }
+    static get maxActions() { return 0; }
+    static requestPermission(callback) {
+      callback?.('granted');
+      return Promise.resolve('granted');
+    }
+    constructor(title, options = {}) {
+      super();
+      this.title = String(title);
+      this.body = String(options.body ?? '');
+      this.tag = String(options.tag ?? '');
+      this.icon = String(options.icon ?? '');
+      this.data = options.data ?? null;
+      this.silent = Boolean(options.silent);
+      this.onclick = null;
+      this.onclose = null;
+      this.onerror = null;
+      this.onshow = null;
+      this.token = `${Date.now()}-${++sequence}`;
+      notifications.set(this.token, this);
+      this.ready = notificationImage(this.icon)
+        .then((image) => {
+          if (notifications.has(this.token)) {
+            return window.mygo.call('ProfileBridge.Notify', this.title, this.body, this.token, this.silent, image);
+          }
+        })
+        .then(() => { if (notifications.has(this.token)) this.emit('show'); });
+      this.ready.catch((error) => {
+        notifications.delete(this.token);
+        console.error('Notifikasi Windows gagal', error);
+        this.emit('error');
+      });
+    }
+    emit(type) {
+      const event = new Event(type);
+      this.dispatchEvent(event);
+      this[`on${type}`]?.call(this, event);
+    }
+    close() {
+      notifications.delete(this.token);
+      window.mygo.call('ProfileBridge.Dismiss', this.token).catch(console.error);
+      this.emit('close');
+    }
+  }
+  Object.defineProperty(window, 'Notification', { configurable: true, writable: true, value: DesktopNotification });
+  // WhatsApp versions that request notifications through a service-worker registration
+  // still use the same native desktop channel while this app is running.
+  if (typeof ServiceWorkerRegistration !== 'undefined') {
+    ServiceWorkerRegistration.prototype.showNotification = function(title, options) {
+      return new DesktopNotification(title, options).ready;
+    };
+  }
+  window.__workspaceNotificationClick = (token) => {
+    const notification = notifications.get(token);
+    if (notification) { notification.emit('click'); notification.close(); }
+  };
+})();
+
+// --- sound.js ---
+(() => {
+  if (!/(^|\.)whatsapp\.(net|com)$/.test(location.hostname) || window !== window.top) return;
+  if (HTMLMediaElement.prototype.play?.__workspaceSoundHooked) return;
+
+  const MESSAGE_SOUND_FILES = new Set(['BS_BUUXbKq5.mp3']);
+  const HOSTNAME = /(^|\.)whatsapp\.(net|com)$/;
+  const SAMPLE_RATE = 22050;
+
+  const PRESET_NOTES = {
+    'message:chime': [
+      { start: 0, dur: 0.14, freq: 659.25, gain: 0.28 },
+      { start: 0.11, dur: 0.26, freq: 987.77, gain: 0.26 },
+    ],
+    'message:crystal': [
+      { start: 0, dur: 0.12, freq: 880, gain: 0.24 },
+      { start: 0.08, dur: 0.14, freq: 1174.66, gain: 0.24 },
+      { start: 0.17, dur: 0.28, freq: 1567.98, gain: 0.22 },
+    ],
+    'message:pop': [
+      { start: 0, dur: 0.09, freq: 523.25, freqEnd: 880, gain: 0.30 },
+    ],
+    'message:bell': [
+      { start: 0, dur: 0.42, freq: 1046.5, harmonic: 2, gain: 0.26 },
+    ],
+    'call:classic': [
+      { start: 0.0, dur: 0.14, freq: 783.99, gain: 0.28 },
+      { start: 0.16, dur: 0.14, freq: 987.77, gain: 0.28 },
+      { start: 0.32, dur: 0.14, freq: 783.99, gain: 0.28 },
+      { start: 0.48, dur: 0.28, freq: 987.77, gain: 0.28 },
+      { start: 1.0, dur: 0.05, freq: 0, gain: 0 },
+    ],
+    'call:marimba': [
+      { start: 0.0, dur: 0.16, freq: 523.25, gain: 0.30 },
+      { start: 0.14, dur: 0.16, freq: 659.25, gain: 0.28 },
+      { start: 0.28, dur: 0.16, freq: 783.99, gain: 0.28 },
+      { start: 0.44, dur: 0.30, freq: 1046.5, gain: 0.26 },
+      { start: 1.15, dur: 0.05, freq: 0, gain: 0 },
+    ],
+    'call:pulse': [
+      { start: 0.0, dur: 0.18, freq: 698.46, gain: 0.28 },
+      { start: 0.26, dur: 0.18, freq: 698.46, gain: 0.28 },
+      { start: 0.52, dur: 0.22, freq: 880.0, gain: 0.28 },
+      { start: 1.15, dur: 0.05, freq: 0, gain: 0 },
+    ],
+    'call:gentle': [
+      { start: 0.0, dur: 0.28, freq: 440, gain: 0.22 },
+      { start: 0.24, dur: 0.30, freq: 554.37, gain: 0.22 },
+      { start: 0.50, dur: 0.42, freq: 659.25, gain: 0.20 },
+      { start: 1.35, dur: 0.05, freq: 0, gain: 0 },
+    ],
+  };
+
+  const presetUrlCache = new Map();
+  const customUrlCache = new Map();
+  const pendingCustomLoads = new Map();
+  const channelAudios = { message: null, call: null };
+  const activeCustom = new WeakMap();
+
+  const defaultConfig = () => ({
+    message: { mode: 'default', preset: 'chime', dataUrl: '', customKey: '', volume: 100 },
+    call: { mode: 'default', preset: 'classic', dataUrl: '', customKey: '', volume: 100 },
+  });
+
+  const config = defaultConfig();
+
+  function encodeWavUrl(notes) {
+    let totalSec = 0.2;
+    for (const n of notes) totalSec = Math.max(totalSec, n.start + n.dur);
+    const totalSamples = Math.max(1, Math.ceil(totalSec * SAMPLE_RATE));
+    const buffer = new ArrayBuffer(44 + totalSamples * 2);
+    const view = new DataView(buffer);
+    const writeStr = (offset, text) => {
+      for (let i = 0; i < text.length; i++) view.setUint8(offset + i, text.charCodeAt(i));
+    };
+    writeStr(0, 'RIFF');
+    view.setUint32(4, 36 + totalSamples * 2, true);
+    writeStr(8, 'WAVE');
+    writeStr(12, 'fmt ');
+    view.setUint32(16, 16, true);
+    view.setUint16(20, 1, true);
+    view.setUint16(22, 1, true);
+    view.setUint32(24, SAMPLE_RATE, true);
+    view.setUint32(28, SAMPLE_RATE * 2, true);
+    view.setUint16(32, 2, true);
+    view.setUint16(34, 16, true);
+    writeStr(36, 'data');
+    view.setUint32(40, totalSamples * 2, true);
+
+    for (let i = 0; i < totalSamples; i++) {
+      const t = i / SAMPLE_RATE;
+      let sample = 0;
+      for (const note of notes) {
+        if (!note.freq || t < note.start || t > note.start + note.dur) continue;
+        const local = t - note.start;
+        const progress = local / note.dur;
+        const env = Math.min(1, local / 0.012) * Math.exp(-3.4 * progress);
+        const freq = note.freqEnd
+          ? note.freq + (note.freqEnd - note.freq) * progress
+          : note.freq;
+        sample += Math.sin(2 * Math.PI * freq * local) * note.gain * env;
+        if (note.harmonic) {
+          sample += Math.sin(2 * Math.PI * freq * note.harmonic * local) * (note.gain * 0.35) * env;
+        }
+      }
+      const clamped = Math.max(-1, Math.min(1, sample));
+      view.setInt16(44 + i * 2, Math.round(clamped * 32767), true);
+    }
+    return URL.createObjectURL(new Blob([buffer], { type: 'audio/wav' }));
+  }
+
+  function dataUrlToBlobUrl(dataUrl, cacheKey = dataUrl) {
+    if (customUrlCache.has(cacheKey)) return customUrlCache.get(cacheKey);
+    const match = /^data:([^;,]*)(?:;[^,]*)?;base64,(.*)$/s.exec(dataUrl);
+    if (!match) throw new Error('Not a base64 data URL');
+    const binary = atob(match[2]);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+    const blobUrl = URL.createObjectURL(new Blob([bytes], { type: match[1] || 'audio/mpeg' }));
+    customUrlCache.set(cacheKey, blobUrl);
+    return blobUrl;
+  }
+
+  function channelCacheKey(ch) {
+    return ch?.customKey || ch?.dataUrl || '';
+  }
+
+  function fetchCustomAudio(kind, ch) {
+    const key = channelCacheKey(ch);
+    if (!ch || ch.mode !== 'custom' || !key) return Promise.resolve(null);
+    if (customUrlCache.has(key)) return Promise.resolve(ensureChannelAudio(kind));
+    if (ch.dataUrl) {
+      try {
+        return Promise.resolve(ensureChannelAudio(kind));
+      } catch (err) {
+        return Promise.reject(err);
+      }
+    }
+    const existing = pendingCustomLoads.get(kind);
+    if (existing && existing.key === key) return existing.promise;
+    if (typeof window.mygo?.call !== 'function') return Promise.resolve(null);
+    const promise = window.mygo
+      .call('ProfileBridge.NotificationSoundData', kind)
+      .then((dataUrl) => {
+        if (!dataUrl) return null;
+        dataUrlToBlobUrl(dataUrl, key);
+        if (config[kind]?.mode === 'custom' && channelCacheKey(config[kind]) === key) {
+          return ensureChannelAudio(kind);
+        }
+        return null;
+      })
+      .finally(() => {
+        const cur = pendingCustomLoads.get(kind);
+        if (cur && cur.key === key) pendingCustomLoads.delete(kind);
+      });
+    pendingCustomLoads.set(kind, { key, promise });
+    return promise;
+  }
+
+  function resolveChannelUrl(kind, ch) {
+    if (!ch || ch.mode === 'default' || ch.mode === 'mute') return '';
+    if (ch.mode === 'custom') {
+      const key = channelCacheKey(ch);
+      if (!key) return '';
+      if (customUrlCache.has(key)) return customUrlCache.get(key);
+      if (ch.dataUrl) return dataUrlToBlobUrl(ch.dataUrl, key);
+      return '';
+    }
+    if (ch.mode === 'preset') {
+      const key = `${kind}:${ch.preset || (kind === 'call' ? 'classic' : 'chime')}`;
+      if (presetUrlCache.has(key)) return presetUrlCache.get(key);
+      const notes = PRESET_NOTES[key] || PRESET_NOTES[kind === 'call' ? 'call:classic' : 'message:chime'];
+      const url = encodeWavUrl(notes);
+      presetUrlCache.set(key, url);
+      return url;
+    }
+    return '';
+  }
+
+  function isOutgoingCall(element, parsed) {
+    const path = parsed.pathname.toLowerCase();
+    if (/ringback|outgoing|dial/.test(path)) return true;
+    if (typeof document === 'undefined' || !document.querySelector) return false;
+    if (document.querySelector('[data-testid*="incoming"], button[aria-label*="Terima"], button[aria-label*="Tolak"], button[aria-label*="Accept"], button[aria-label*="Decline"]')) {
+      return false;
+    }
+    if (document.querySelector('[data-testid="outgoing-call"], [data-testid*="ringing"]')) {
+      return true;
+    }
+    return false;
+  }
+
+  function classify(element) {
+    const raw = element.currentSrc || element.src;
+    if (!raw) return null;
+    let parsed;
+    try {
+      parsed = new URL(raw, location.href);
+    } catch {
+      return null;
+    }
+    if (!HOSTNAME.test(parsed.hostname)) return null;
+    const file = parsed.pathname.split('/').pop() || '';
+    if (!element.loop) {
+      if (MESSAGE_SOUND_FILES.has(file) || /^(?:notification|incoming[_-]?message)/i.test(file)) {
+        return { kind: 'message', url: raw };
+      }
+      return { kind: null, url: raw };
+    }
+    if (isOutgoingCall(element, parsed)) {
+      return { kind: null, url: raw };
+    }
+    return { kind: 'call', url: raw };
+  }
+
+  function clampVolume(vol) {
+    const n = Number(vol);
+    if (!Number.isFinite(n) || n <= 0) return 1;
+    return Math.min(1, Math.max(0.05, n / 100));
+  }
+
+  function stopChannelAudio(kind) {
+    const audio = channelAudios[kind];
+    if (!audio) return;
+    try {
+      originalPause.call(audio);
+      audio.currentTime = 0;
+    } catch {}
+  }
+
+  function stopAllCustomSounds() {
+    stopChannelAudio('message');
+    stopChannelAudio('call');
+  }
+
+  function ensureChannelAudio(kind) {
+    const ch = config[kind];
+    if (!ch || ch.mode === 'default' || ch.mode === 'mute') {
+      stopChannelAudio(kind);
+      channelAudios[kind] = null;
+      return null;
+    }
+    const url = resolveChannelUrl(kind, ch);
+    if (!url) {
+      channelAudios[kind] = null;
+      return null;
+    }
+    let audio = channelAudios[kind];
+    if (!audio) {
+      audio = new Audio(url);
+      channelAudios[kind] = audio;
+    } else if (audio.src !== url) {
+      stopChannelAudio(kind);
+      audio.src = url;
+    }
+    audio.loop = kind === 'call';
+    audio.volume = clampVolume(ch.volume);
+    return audio;
+  }
+
+  function applyConfig(next) {
+    if (!next || typeof next !== 'object') return;
+    for (const kind of ['message', 'call']) {
+      if (!next[kind] || typeof next[kind] !== 'object') continue;
+      const incoming = next[kind];
+      const prevKey = channelCacheKey(config[kind]);
+      config[kind] = {
+        mode: incoming.mode || 'default',
+        preset: incoming.preset || (kind === 'call' ? 'classic' : 'chime'),
+        dataUrl: incoming.dataUrl || '',
+        customKey: incoming.customKey || '',
+        volume: incoming.volume ?? 100,
+      };
+      const nextKey = channelCacheKey(config[kind]);
+      if (prevKey && prevKey !== nextKey && customUrlCache.has(prevKey)) {
+        const stillUsed = channelCacheKey(config.message) === prevKey || channelCacheKey(config.call) === prevKey;
+        if (!stillUsed) {
+          URL.revokeObjectURL?.(customUrlCache.get(prevKey));
+          customUrlCache.delete(prevKey);
+        }
+      }
+      if (config[kind].mode === 'default' || config[kind].mode === 'mute') {
+        stopChannelAudio(kind);
+        channelAudios[kind] = null;
+      } else if (config[kind].mode === 'custom' && !config[kind].dataUrl && config[kind].customKey && !customUrlCache.has(config[kind].customKey)) {
+        stopChannelAudio(kind);
+        channelAudios[kind] = null;
+        void fetchCustomAudio(kind, config[kind]).catch((err) => {
+          console.error('[Workspace Sound] invalid custom sound:', err);
+          channelAudios[kind] = null;
+        });
+      } else {
+        try {
+          ensureChannelAudio(kind);
+        } catch (err) {
+          console.error('[Workspace Sound] invalid custom sound:', err);
+          channelAudios[kind] = null;
+        }
+      }
+    }
+  }
+
+  const originalPlay = HTMLMediaElement.prototype.play;
+  const originalPause = HTMLMediaElement.prototype.pause;
+
+  function playCustomInstance(originalElement, kind, ch, custom, args) {
+    custom.currentTime = 0;
+    custom.loop = kind === 'call';
+    custom.volume = clampVolume(ch.volume);
+    if (kind === 'call') {
+      activeCustom.set(originalElement, custom);
+    }
+    return originalPlay.call(custom).catch(() => {
+      if (kind === 'call') activeCustom.delete(originalElement);
+      return originalPlay.apply(originalElement, args);
+    });
+  }
+
+  function playWrapper(...args) {
+    try {
+      const sound = classify(this);
+      if (sound && sound.kind) {
+        const ch = config[sound.kind];
+        if (ch?.mode === 'mute') {
+          return Promise.resolve();
+        }
+        if (ch && ch.mode !== 'default') {
+          const custom = ensureChannelAudio(sound.kind);
+          if (custom) {
+            return playCustomInstance(this, sound.kind, ch, custom, args);
+          }
+          if (ch.mode === 'custom' && channelCacheKey(ch)) {
+            return fetchCustomAudio(sound.kind, ch)
+              .then((loaded) => {
+                if (loaded && config[sound.kind]?.mode === 'custom' && channelCacheKey(config[sound.kind]) === channelCacheKey(ch)) {
+                  return playCustomInstance(this, sound.kind, config[sound.kind], loaded, args);
+                }
+                return originalPlay.apply(this, args);
+              })
+              .catch(() => originalPlay.apply(this, args));
+          }
+        }
+      } else if (sound && sound.url) {
+        console.debug('[Workspace Sound] unmatched WhatsApp audio:', sound.url);
+      }
+    } catch {
+      // Fall back to WhatsApp's original audio playback.
+    }
+    return originalPlay.apply(this, args);
+  }
+
+  function pauseWrapper(...args) {
+    const custom = activeCustom.get(this);
+    if (custom) {
+      try {
+        originalPause.call(custom);
+        custom.currentTime = 0;
+      } catch {}
+      activeCustom.delete(this);
+    }
+    return originalPause.apply(this, args);
+  }
+
+  Object.defineProperty(playWrapper, '__workspaceSoundHooked', { value: true });
+  HTMLMediaElement.prototype.play = playWrapper;
+  HTMLMediaElement.prototype.pause = pauseWrapper;
+
+  window.__workspaceApplyNotificationSounds = applyConfig;
+  window.__workspaceStopNotificationSounds = stopAllCustomSounds;
+
+  if (window.__workspaceNotificationSounds) {
+    applyConfig(window.__workspaceNotificationSounds);
+  }
+})();
+
+// --- sticker_volume.js ---
+(() => {
+  if (!/(^|\.)whatsapp\.(net|com)$/.test(location.hostname) || window !== window.top) return;
+  if (HTMLMediaElement.prototype.play?.__workspaceStickerVolumeHooked) return;
+
+  // 5-100, matching the notification sound sliders. 100 keeps WhatsApp's own
+  // behaviour; below that the element's volume is lowered on every sticker play.
+  let volume = 100;
+  let stickerElement = null;
+  let playerModule;
+
+  // WhatsApp plays sound stickers with a plain `new Audio()` and never sets a
+  // volume. Its player module exposes the key of the sticker currently playing,
+  // which is how a sticker play is told apart from a voice note.
+  function isStickerPlayback() {
+    if (!playerModule) {
+      try {
+        if (typeof window.require === 'function') {
+          playerModule = window.require('WAWebSoundStickerAudioPlayer');
+        }
+      } catch {
+        // Module not loaded yet; retry on the next playback.
+      }
+    }
+    return Boolean(playerModule && playerModule.getPlayingSoundStickerKey() != null);
+  }
+
+  function clampVolume(percent) {
+    const n = Number(percent);
+    if (!Number.isFinite(n) || n <= 0) return 1;
+    return Math.min(1, Math.max(0.05, n / 100));
+  }
+
+  function applyVolume(element) {
+    element.volume = clampVolume(volume);
+  }
+
+  const originalPlay = HTMLMediaElement.prototype.play;
+
+  function playWrapper(...args) {
+    try {
+      const src = this.currentSrc || this.src;
+      if (typeof src === 'string' && src.startsWith('blob:') && isStickerPlayback()) {
+        stickerElement = this;
+        applyVolume(this);
+      }
+    } catch {
+      // Never break WhatsApp playback.
+    }
+    return originalPlay.apply(this, args);
+  }
+
+  Object.defineProperty(playWrapper, '__workspaceStickerVolumeHooked', { value: true });
+  HTMLMediaElement.prototype.play = playWrapper;
+
+  function applyStickerVolume(next) {
+    const value = typeof next === 'number' ? next : next?.stickerVolume;
+    const n = Number(value);
+    if (Number.isFinite(n) && n > 0) volume = Math.min(100, n);
+    if (stickerElement && !stickerElement.paused) applyVolume(stickerElement);
+  }
+
+  // Reuse the sounds live-update channel: the workspace sends the whole sounds
+  // payload, sticker volume included.
+  const originalApplyConfig = window.__workspaceApplyNotificationSounds;
+  window.__workspaceApplyNotificationSounds = function (next) {
+    applyStickerVolume(next);
+    return originalApplyConfig ? originalApplyConfig.apply(this, arguments) : undefined;
+  };
+
+  if (window.__workspaceNotificationSounds) applyStickerVolume(window.__workspaceNotificationSounds);
+})();
+
+// --- media.js ---
+(() => {
+  if (location.origin !== 'https://web.whatsapp.com' || window !== window.top) return;
+  const media = navigator.mediaDevices;
+  if (!media || typeof media.getUserMedia !== 'function') return;
+
+  // localStorage is profile-scoped and shared with popups, including their
+  // first document where WebView2 cannot deliver MyGo bridge replies.
+  const key = '__workspace_media_devices_v1';
+  const selection = () => JSON.parse(localStorage.getItem(key) || '{"audio":"","video":""}');
+  window.__workspaceSetMediaDevices = (audio, video) => {
+    localStorage.setItem(key, JSON.stringify({ audio, video }));
+    return true;
+  };
+
+  // Chromium treats a bare deviceId as a preference and may open another
+  // device, so the selected one is always exact.
+  const constrain = (value, id) => {
+    if (!id || value === undefined || value === null || value === false) return null;
+    if (value === true) return { deviceId: { exact: id } };
+    if (typeof value !== 'object') return null;
+    return { ...value, deviceId: { exact: id } };
+  };
+
+  const original = media.getUserMedia.bind(media);
+  media.getUserMedia = async (constraints) => {
+    if (!constraints || typeof constraints !== 'object') return original(constraints);
+    const chosen = selection();
+    const request = { ...constraints };
+    const audio = constrain(request.audio, chosen.audio);
+    const video = constrain(request.video, chosen.video);
+    if (!audio && !video) return original(constraints);
+    if (audio) request.audio = audio;
+    if (video) request.video = video;
+    return original(request);
+  };
+
+  window.__workspaceMediaDevices = async () => {
+    let list = Array.from(await media.enumerateDevices());
+    // Request only kinds whose labels are hidden, then stop the probe.
+    for (const kind of ['audio', 'video']) {
+      const devices = list.filter((device) => device.kind === `${kind}input`);
+      if (devices.length && devices.every((device) => !device.label)) {
+        try {
+          const stream = await original({ [kind]: true });
+          stream.getTracks().forEach((track) => track.stop());
+        } catch {}
+      }
+    }
+    list = Array.from(await media.enumerateDevices());
+    const audio = [];
+    const video = [];
+    for (const device of list) {
+      if (!device.deviceId) continue;
+      if (device.kind === 'audioinput') audio.push({ id: device.deviceId, label: device.label });
+      else if (device.kind === 'videoinput') video.push({ id: device.deviceId, label: device.label });
+    }
+    const chosen = selection();
+    return { audio, video, audioId: chosen.audio || '', videoId: chosen.video || '' };
+  };
+})();
+
+// --- status_background.js ---
+(() => {
+  if (location.origin !== 'https://web.whatsapp.com' || window !== window.top) return;
+
+  const statusVideo = video => video instanceof HTMLVideoElement &&
+    video.closest('[data-animate-status-viewer], [data-testid="status-video"]');
+  let pending = new Set();
+  let expiry;
+
+  const rememberPlaying = () => {
+    clearTimeout(expiry);
+    for (const video of document.querySelectorAll('video')) {
+      if (statusVideo(video) && !video.paused && !video.ended) pending.add(video);
+    }
+    // ponytail: only the immediate background pause is resumed; not a later user pause.
+    expiry = setTimeout(() => pending.clear(), 1500);
+  };
+  window.addEventListener('blur', rememberPlaying);
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) rememberPlaying();
+  });
+  window.addEventListener('focus', () => {
+    clearTimeout(expiry);
+    pending.clear();
+  });
+  document.addEventListener('pause', event => {
+    const video = event.target;
+    if (!pending.delete(video)) return;
+    setTimeout(() => {
+      if (!document.hasFocus() && video.isConnected && statusVideo(video) && video.paused && !video.ended) {
+        video.play().catch(error => console.warn('Tidak dapat melanjutkan status di background:', error));
+      }
+    }, 0);
+  }, true);
+})();
+
+// --- unread.js ---
+(() => {
+  if (location.origin !== 'https://web.whatsapp.com' || window !== window.top) return;
+
+  // The chat list proves WhatsApp finished signing in and painting the app: on
+  // the login page the title is plain "WhatsApp" too, and reporting that would
+  // fake a zero. The title's "(N) WhatsApp" is WhatsApp's own aggregate of the
+  // chats with unread messages, so nothing of a conversation is read here.
+  const chatList = '#pane-side, [data-testid="chat-list"], [role="grid"][aria-label]';
+  let last = -1;
+
+  const count = () => {
+    const match = /\(\s*([\d.,\s]+)\s*\)/.exec(document.title);
+    if (!match) return 0;
+    const digits = match[1].replace(/\D/g, '');
+    return digits ? Math.min(Number(digits), 9999) : 0;
+  };
+
+  const report = () => {
+    if (!document.querySelector(chatList)) return;
+    const unread = count();
+    if (unread === last) return;
+    last = unread;
+    window.mygo.call('ProfileBridge.SetUnread', unread).catch((error) => {
+      console.error('Jumlah pesan belum dibaca gagal dikirim', error);
+    });
+  };
+
+  // Polling catches every title rewrite, including the ones WhatsApp makes in
+  // a hidden window where focus events never fire.
+  setInterval(report, 2000);
+  document.addEventListener('DOMContentLoaded', report);
+  window.addEventListener('load', report);
+  report();
+})();

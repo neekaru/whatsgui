@@ -56,6 +56,10 @@ type NotificationSoundChoice struct {
 type NotificationSoundSettings struct {
 	Message NotificationSoundChoice `json:"message"`
 	Call    NotificationSoundChoice `json:"call"`
+	// StickerVolume is the playback volume (percent) of sound stickers inside
+	// WhatsApp. It is not a notification sound, but it shares this persisted
+	// workspace-wide audio settings file.
+	StickerVolume int `json:"stickerVolume"`
 }
 
 // NotificationSoundChannel is the runtime audio payload sent to profile workers.
@@ -69,8 +73,9 @@ type NotificationSoundChannel struct {
 
 // NotificationSoundsPayload carries resolved sound sources into WhatsApp pages.
 type NotificationSoundsPayload struct {
-	Message NotificationSoundChannel `json:"message"`
-	Call    NotificationSoundChannel `json:"call"`
+	Message       NotificationSoundChannel `json:"message"`
+	Call          NotificationSoundChannel `json:"call"`
+	StickerVolume int                      `json:"stickerVolume"`
 }
 
 func DefaultNotificationSoundChoice(kind string) NotificationSoundChoice {
@@ -87,8 +92,9 @@ func DefaultNotificationSoundChoice(kind string) NotificationSoundChoice {
 
 func DefaultNotificationSoundSettings() NotificationSoundSettings {
 	return NotificationSoundSettings{
-		Message: DefaultNotificationSoundChoice(SoundKindMessage),
-		Call:    DefaultNotificationSoundChoice(SoundKindCall),
+		Message:       DefaultNotificationSoundChoice(SoundKindMessage),
+		Call:          DefaultNotificationSoundChoice(SoundKindCall),
+		StickerVolume: 100,
 	}
 }
 
@@ -158,7 +164,11 @@ func NormalizeNotificationSoundSettings(settings NotificationSoundSettings) (Not
 	if err != nil {
 		return NotificationSoundSettings{}, err
 	}
-	return NotificationSoundSettings{Message: msg, Call: call}, nil
+	stickerVolume := settings.StickerVolume
+	if stickerVolume <= 0 || stickerVolume > 100 {
+		stickerVolume = 100
+	}
+	return NotificationSoundSettings{Message: msg, Call: call, StickerVolume: stickerVolume}, nil
 }
 
 // ForPage returns a lightweight copy without inline DataURL blobs so preload
@@ -173,8 +183,9 @@ func (p NotificationSoundsPayload) ForPage() NotificationSoundsPayload {
 		return ch
 	}
 	return NotificationSoundsPayload{
-		Message: strip(p.Message),
-		Call:    strip(p.Call),
+		Message:       strip(p.Message),
+		Call:          strip(p.Call),
+		StickerVolume: p.StickerVolume,
 	}
 }
 

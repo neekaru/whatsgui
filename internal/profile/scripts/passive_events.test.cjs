@@ -4,7 +4,7 @@ const vm = require('node:vm');
 const fs = require('node:fs');
 const path = require('node:path');
 
-const script = fs.readFileSync(path.join(__dirname, 'passive_events.js'), 'utf8');
+const script = require('./section.cjs').load('passive_events.js');
 
 test('React root and portal handlers retain inherited once, abort and capture lifetimes', () => {
   // Node supplies real dispatch/removal/AbortSignal behavior. Chromium smoke

@@ -4,7 +4,7 @@ const vm = require('node:vm');
 const fs = require('node:fs');
 const path = require('node:path');
 
-const script = fs.readFileSync(path.join(__dirname, 'media.js'), 'utf8');
+const script = require('./section.cjs').load('media.js');
 
 test('selected devices apply to later calls and popup pages', async () => {
   const storage = new Map();

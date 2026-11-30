@@ -28,33 +28,11 @@ const whatsappOrigin = "https://web.whatsapp.com"
 // trusts it and stores WebView2 data, downloads and settings below it.
 const EnvProfileData = "WHATSAPP_PROFILE_DATA"
 
-//go:embed scripts/passive_events.js
-var passiveEventsScript string
-
-//go:embed scripts/preload_guard.js
-var preloadGuardScript string
-
-//go:embed scripts/appearance.js
-var appearanceScript string
-
-//go:embed scripts/notification.js
-var notificationScript string
-
-//go:embed scripts/sound.js
-var soundScript string
-
-//go:embed scripts/media.js
-var mediaScript string
-
-//go:embed scripts/status_background.js
-var statusBackgroundScript string
-
-//go:embed scripts/unread.js
-var unreadScript string
-
 // preloadScript runs in every WhatsApp page: the main window and call popups.
-// Appearance is seeded with the workspace selection before WhatsApp boots.
-var preloadScript = passiveEventsScript + "\n" + preloadGuardScript + "\n" + appearanceScript + "\n" + notificationScript + "\n" + soundScript + "\n" + mediaScript + "\n" + statusBackgroundScript + "\n" + unreadScript
+// Appearance, sound and sticker-volume state are seeded by preload() before
+// WhatsApp boots. Sections are delimited by `// --- <script>.js ---` markers.
+//go:embed scripts/preload.js
+var preloadScript string
 
 type worker struct {
 	conn             *connection
@@ -102,8 +80,9 @@ func Run(name string) error {
 	defer cancel()
 	defer os.Stdin.Close()
 	sounds := NotificationSoundsPayload{
-		Message: NotificationSoundChannel{Mode: SoundModeDefault, Preset: MessageSoundPresets[0], Volume: 100},
-		Call:    NotificationSoundChannel{Mode: SoundModeDefault, Preset: CallSoundPresets[0], Volume: 100},
+		Message:       NotificationSoundChannel{Mode: SoundModeDefault, Preset: MessageSoundPresets[0], Volume: 100},
+		Call:          NotificationSoundChannel{Mode: SoundModeDefault, Preset: CallSoundPresets[0], Volume: 100},
+		StickerVolume: 100,
 	}
 	if start.Sounds != nil {
 		sounds = *start.Sounds

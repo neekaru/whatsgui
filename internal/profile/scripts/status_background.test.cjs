@@ -4,7 +4,7 @@ const vm = require('node:vm');
 const fs = require('node:fs');
 const path = require('node:path');
 
-const script = fs.readFileSync(path.join(__dirname, 'status_background.js'), 'utf8');
+const script = require('./section.cjs').load('status_background.js');
 
 test('only a playing status paused by backgrounding is resumed once', async () => {
   const listeners = { window: {}, document: {} };

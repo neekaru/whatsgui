@@ -81,6 +81,7 @@ export interface NotificationSoundChoice {
 export interface NotificationSoundSettings {
   message: NotificationSoundChoice;
   call: NotificationSoundChoice;
+  stickerVolume: number;
 }
 
 export interface State {

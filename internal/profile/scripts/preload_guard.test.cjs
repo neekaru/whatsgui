@@ -4,7 +4,7 @@ const vm = require('node:vm');
 const fs = require('node:fs');
 const path = require('node:path');
 
-const script = fs.readFileSync(path.join(__dirname, 'preload_guard.js'), 'utf8');
+const script = require('./section.cjs').load('preload_guard.js');
 
 function setup() {
   const inserted = [];

@@ -25,6 +25,7 @@
     Square,
     Sun,
     Trash,
+    Volume2,
     Wrench,
     X,
   } from "@lucide/svelte";
@@ -33,6 +34,7 @@
   import { PROFILE_ICONS } from "./lib/profileIcons";
   import ProfileIcon from "./components/ProfileIcon.svelte";
   import NotificationSettings from "./components/NotificationSettings.svelte";
+  import VolumeSettings from "./components/VolumeSettings.svelte";
   import UserscriptSettings from "./components/UserscriptSettings.svelte";
   import AboutSettings from "./components/AboutSettings.svelte";
   import DownloadConfirmModal from "./components/DownloadConfirmModal.svelte";
@@ -41,7 +43,7 @@
 
   type Pending = "startup" | "create" | "rename" | "icon" | "remove" | "activate" | "reload" | "cache" | "devices" | "devtools";
   type Form = "none" | "create" | "rename" | "delete";
-  type SettingsTab = "appearance" | "devices" | "notifications" | "maintenance" | "about";
+  type SettingsTab = "appearance" | "devices" | "notifications" | "volume" | "maintenance" | "about";
 
   let model = $state<State>({ tabs: [], activeId: "" });
   let loading = $state(true);
@@ -970,6 +972,10 @@
               <Bell size={15} strokeWidth={1.9} />
               <span>Notifikasi</span>
             </Tabs.Trigger>
+            <Tabs.Trigger value="volume" class="settings-nav-item">
+              <Volume2 size={15} strokeWidth={1.9} />
+              <span>Volume</span>
+            </Tabs.Trigger>
             <Tabs.Trigger value="maintenance" class="settings-nav-item">
               <Wrench size={15} strokeWidth={1.9} />
               <span>Pemeliharaan</span>
@@ -1181,6 +1187,10 @@
 
             <Tabs.Content value="notifications" class="settings-sections">
               <NotificationSettings />
+            </Tabs.Content>
+
+            <Tabs.Content value="volume" class="settings-sections">
+              <VolumeSettings />
             </Tabs.Content>
 
             <Tabs.Content value="maintenance" class="settings-sections">

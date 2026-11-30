@@ -4,7 +4,7 @@ const vm = require('node:vm');
 const fs = require('node:fs');
 const path = require('node:path');
 
-const script = fs.readFileSync(path.join(__dirname, 'unread.js'), 'utf8');
+const script = require('./section.cjs').load('unread.js');
 
 function run({ title, hasChatList = true }) {
   const calls = [];
