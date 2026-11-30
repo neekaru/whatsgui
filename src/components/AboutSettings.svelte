@@ -20,6 +20,16 @@
       role: "Adaptasi userscript pembuat Stiker Audio bawaan (PolyForm Noncommercial License 1.0.0 · Copyright Shirtep).",
       url: "https://github.com/Shirtep/WA-audio-stickers",
     },
+    {
+      name: "JadlionHD",
+      role: "Desain dan pembuatan logo aplikasi WhatsGUI.",
+      url: "https://github.com/JadlionHD",
+    },
+    {
+      name: "vinikjkkj/wa-diff",
+      role: "Referensi modul internal WhatsApp Web yang membantu riset kontrol volume stiker audio.",
+      url: "https://github.com/vinikjkkj/wa-diff",
+    },
   ];
 
   const libraries = [
