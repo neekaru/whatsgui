@@ -2098,6 +2098,16 @@ body {
   z-index: 60;
 }
 
+/* Monaco's suggest and hover widgets live here, outside the settings modal's
+   clipping. Zero-size and positioned at the page origin so Monaco's absolute
+   coordinates land on the caret. */
+.monaco-overflow-host {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: 80;
+}
+
 .userscripts-list {
   display: flex;
   flex-direction: column;

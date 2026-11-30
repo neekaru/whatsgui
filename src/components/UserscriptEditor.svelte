@@ -177,6 +177,7 @@ declare const GM: {
   let monacoInstance: Monaco | null = null;
   let editor: StandaloneEditor | null = null;
   let model: TextModel | null = null;
+  let widgetHost: HTMLDivElement | null = null;
   let syncingFromModel = false;
 
   const isDarkTheme = () => {
@@ -252,6 +253,15 @@ declare const GM: {
         const modelUri = monaco.Uri.parse("file:///userscript.user.js");
         monaco.editor.getModel(modelUri)?.dispose();
         model = monaco.editor.createModel(value, "javascript", modelUri);
+        // The settings modal clips its content, and its transform would turn
+        // Monaco's fixed widgets into modal-relative ones. Render the suggest
+        // and hover widgets in a body-level host so they can overflow the
+        // editor and still land on the caret.
+        if (!widgetHost) {
+          widgetHost = document.createElement("div");
+          widgetHost.className = "monaco-overflow-host";
+          document.body.appendChild(widgetHost);
+        }
         editor = monaco.editor.create(hostEl, {
           model,
           theme: isDarkTheme() ? "github-dark" : "github-light",
@@ -267,7 +277,8 @@ declare const GM: {
           wordWrap: "off",
           padding: { top: 8, bottom: 8 },
           readOnly: disabled,
-          fixedOverflowWidgets: true,
+          fixedOverflowWidgets: false,
+          overflowWidgetsDomNode: widgetHost,
           quickSuggestions: { other: true, comments: false, strings: true },
           suggestOnTriggerCharacters: true,
           acceptSuggestionOnEnter: "on",
@@ -322,8 +333,10 @@ declare const GM: {
       media.removeEventListener("change", applyTheme);
       editor?.dispose();
       model?.dispose();
+      widgetHost?.remove();
       editor = null;
       model = null;
+      widgetHost = null;
     };
   });
 

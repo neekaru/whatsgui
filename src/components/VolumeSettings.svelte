@@ -4,6 +4,7 @@
   import { Workspace, events, type NotificationSoundSettings } from "../lib/mygo";
 
   let sounds = $state<NotificationSoundSettings | null>(null);
+  let draft = $state(100);
   let error = $state("");
   let saving = $state(false);
   let saved = $state(false);
@@ -13,10 +14,13 @@
     let live = true;
     const off = events.notificationSoundsChanged.on((value) => {
       sounds = value;
+      if (!saving) draft = value.stickerVolume;
     });
     void Workspace.getNotificationSounds()
       .then((value) => {
-        if (live) sounds = value;
+        if (!live) return;
+        sounds = value;
+        draft = value.stickerVolume;
       })
       .catch((e: unknown) => {
         if (live) error = e instanceof Error ? e.message : String(e);
@@ -28,15 +32,16 @@
     };
   });
 
-  async function commit(volume: number) {
+  async function apply() {
     if (!sounds || saving) return;
-    const clamped = Math.min(100, Math.max(5, Math.round(volume)));
+    const clamped = Math.min(100, Math.max(5, Math.round(draft)));
     const next: NotificationSoundSettings = { ...sounds, stickerVolume: clamped };
-    sounds = next;
+    draft = clamped;
     saving = true;
     error = "";
     try {
       await Workspace.setNotificationSounds(next);
+      sounds = next;
       saved = true;
       clearTimeout(savedTimer);
       savedTimer = setTimeout(() => {
@@ -58,12 +63,17 @@
           <h3 class="settings-section-title">Volume Stiker Audio</h3>
           <p class="settings-section-desc">Volume stiker bersuara saat diputar di WhatsApp. Berlaku langsung ke semua profil.</p>
         </div>
-        {#if saved}
-          <span class="status-badge success" role="status">
-            <Check size={12} strokeWidth={2.3} />
-            <span>Diterapkan</span>
-          </span>
-        {/if}
+        <div class="settings-section-actions">
+          {#if saved}
+            <span class="status-badge success" role="status">
+              <Check size={12} strokeWidth={2.3} />
+              <span>Tersimpan</span>
+            </span>
+          {/if}
+          <button class="btn btn-primary btn-sm" type="button" onclick={apply} disabled={saving}>
+            {saving ? "Menyimpan…" : "Terapkan"}
+          </button>
+        </div>
       </header>
 
       <div class="setting-list">
@@ -81,14 +91,13 @@
               max="100"
               step="5"
               aria-label="Volume stiker audio"
-              value={sounds.stickerVolume}
+              value={draft}
               disabled={saving}
               oninput={(e) => {
-                if (sounds) sounds = { ...sounds, stickerVolume: Number(e.currentTarget.value) };
+                draft = Number(e.currentTarget.value);
               }}
-              onchange={(e) => void commit(Number(e.currentTarget.value))}
             />
-            <span>{sounds.stickerVolume}%</span>
+            <span>{draft}%</span>
           </div>
         </div>
       </div>
