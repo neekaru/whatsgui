@@ -300,6 +300,11 @@
     border-radius: 8px;
     border: 1px solid var(--line);
   }
+  .vstage { position: relative; background: #000; border-radius: 8px; overflow: hidden; border: 1px solid var(--line); }
+  .vstage video { border: none; border-radius: 0; }
+  .crop-layer { position: absolute; pointer-events: none; overflow: hidden; }
+  .crop-box { position: absolute; border: 2px solid var(--accent); box-shadow: 0 0 0 9999px rgba(0,0,0,.55); cursor: move; pointer-events: auto; touch-action: none; }
+  .crop-h { position: absolute; width: 10px; height: 10px; background: var(--accent); border: 1.5px solid #fff; border-radius: 2px; margin: -5px 0 0 -5px; }
   .thumb {
     width: 136px;
     height: 136px;
@@ -564,12 +569,151 @@
       const startCur = h("button", { class: "sec", type: "button", textContent: "⤓ Kursor", title: "Gunakan posisi kursor sebagai awal" });
       const endCur = h("button", { class: "sec", type: "button", textContent: "⤓ Kursor", title: "Gunakan posisi kursor sebagai akhir" });
       const lenLbl = h("span", { class: "muted" });
-      const t = { start: 0, end: 0, playhead: 0, stopAt: null, dur: 0, offset: 0, url: null, peaks: null, peakMax: 1, muted: false };
+      const t = { start: 0, end: 0, playhead: 0, stopAt: null, dur: 0, offset: 0, url: null, peaks: null, peakMax: 1, muted: false, cropMode: "off", crop: null };
       const listeners = new Set();
       const emit = () => listeners.forEach((fn) => fn());
       const mkStep = (txt, title, fn) => h("button", { class: "sec icon", type: "button", textContent: txt, title, onclick: fn });
+
+      // Cropper de video (Off / Bebas / 1:1): recorta la zona que verá el sticker.
+      let stage = media, cropRow = null, layoutCrop = () => {};
+      if (isVideo) {
+        const cropLayer = h("div", { class: "crop-layer", style: "display:none" });
+        const cropBox = h("div", { class: "crop-box" });
+        const handles = [
+          ["nw", "0%", "0%", "nwse-resize"], ["n", "50%", "0%", "ns-resize"], ["ne", "100%", "0%", "nesw-resize"],
+          ["e", "100%", "50%", "ew-resize"], ["se", "100%", "100%", "nwse-resize"], ["s", "50%", "100%", "ns-resize"],
+          ["sw", "0%", "100%", "nesw-resize"], ["w", "0%", "50%", "ew-resize"],
+        ];
+        for (const [id, lx, ty, cur] of handles) {
+          cropBox.append(h("div", { class: "crop-h", "data-h": id, style: `left:${lx};top:${ty};cursor:${cur}` }));
+        }
+        cropLayer.append(cropBox);
+        stage = h("div", { class: "vstage" }, media, cropLayer);
+
+        const btnOff = h("button", { type: "button", textContent: "Mati", class: "on" });
+        const btnFree = h("button", { type: "button", textContent: "Bebas" });
+        const btnSq = h("button", { type: "button", textContent: "1:1" });
+        const resetBtn = h("button", { class: "sec", type: "button", textContent: "Atur Ulang", style: "display:none" });
+        const sizeLbl = h("span", { class: "muted" });
+        cropRow = h("div", { class: "row", style: "margin-top:6px" },
+          h("span", null, "Potong"), h("span", { class: "seg" }, btnOff, btnFree, btnSq), resetBtn, sizeLbl);
+
+        const videoRect = () => {
+          const cw = media.clientWidth || 0, ch = media.clientHeight || 0;
+          const vw = media.videoWidth || 0, vh = media.videoHeight || 0;
+          if (!cw || !ch || !vw || !vh) return null;
+          const s = Math.min(cw / vw, ch / vh);
+          const rw = vw * s, rh = vh * s;
+          return { x: (cw - rw) / 2, y: (ch - rh) / 2, w: rw, h: rh, vw, vh };
+        };
+
+        const defaultCrop = (mode) => {
+          const vw = media.videoWidth || 1, vh = media.videoHeight || 1;
+          if (mode === "1:1") {
+            const side = Math.min(vw, vh);
+            const w = side / vw, hgt = side / vh;
+            return { x: (1 - w) / 2, y: (1 - hgt) / 2, w, h: hgt };
+          }
+          return { x: 0.1, y: 0.1, w: 0.8, h: 0.8 };
+        };
+
+        layoutCrop = () => {
+          const on = t.cropMode !== "off" && t.dur > 0;
+          btnOff.classList.toggle("on", t.cropMode === "off");
+          btnFree.classList.toggle("on", t.cropMode === "free");
+          btnSq.classList.toggle("on", t.cropMode === "1:1");
+          resetBtn.style.display = on ? "" : "none";
+          const vr = on ? videoRect() : null;
+          if (!on || !vr || !t.crop) {
+            cropLayer.style.display = "none";
+            sizeLbl.textContent = on ? "Pilih area setelah video dimuat" : "";
+            return;
+          }
+          cropLayer.style.display = "";
+          cropLayer.style.left = vr.x + "px";
+          cropLayer.style.top = vr.y + "px";
+          cropLayer.style.width = vr.w + "px";
+          cropLayer.style.height = vr.h + "px";
+          const c = t.crop;
+          cropBox.style.left = (c.x * 100) + "%";
+          cropBox.style.top = (c.y * 100) + "%";
+          cropBox.style.width = (c.w * 100) + "%";
+          cropBox.style.height = (c.h * 100) + "%";
+          sizeLbl.textContent = `${Math.round(c.w * vr.vw)}×${Math.round(c.h * vr.vh)} px`;
+        };
+
+        const setCropMode = (mode) => {
+          if (G.busy) return;
+          t.cropMode = mode;
+          if (mode === "off") t.crop = null;
+          else if (mode === "1:1") t.crop = defaultCrop("1:1");
+          else if (!t.crop) t.crop = defaultCrop("free");
+          layoutCrop();
+          emit();
+        };
+        btnOff.addEventListener("click", () => setCropMode("off"));
+        btnFree.addEventListener("click", () => setCropMode("free"));
+        btnSq.addEventListener("click", () => setCropMode("1:1"));
+        resetBtn.addEventListener("click", () => {
+          if (G.busy || t.cropMode === "off") return;
+          t.crop = defaultCrop(t.cropMode);
+          layoutCrop();
+          emit();
+        });
+
+        let cDrag = null;
+        cropBox.addEventListener("pointerdown", (ev) => {
+          if (G.busy || !t.crop) return;
+          const vr = videoRect();
+          if (!vr) return;
+          ev.preventDefault();
+          ev.stopPropagation();
+          const handle = ev.target && ev.target.dataset ? ev.target.dataset.h : null;
+          cDrag = { h: handle || "move", sx: ev.clientX, sy: ev.clientY, start: { ...t.crop }, vr };
+          cropBox.setPointerCapture(ev.pointerId);
+        });
+        cropBox.addEventListener("pointermove", (ev) => {
+          if (!cDrag) return;
+          const { h: mode, sx, sy, start, vr } = cDrag;
+          const dx = (ev.clientX - sx) / vr.w;
+          const dy = (ev.clientY - sy) / vr.h;
+          const MIN = 0.08;
+          let { x, y, w, h: hh } = start;
+          if (mode === "move") {
+            x = Math.max(0, Math.min(1 - w, x + dx));
+            y = Math.max(0, Math.min(1 - hh, y + dy));
+          } else {
+            let r = x + w, b = y + hh;
+            if (mode.includes("w")) x = Math.max(0, Math.min(r - MIN, x + dx));
+            if (mode.includes("e")) r = Math.min(1, Math.max(x + MIN, r + dx));
+            if (mode.includes("n")) y = Math.max(0, Math.min(b - MIN, y + dy));
+            if (mode.includes("s")) b = Math.min(1, Math.max(y + MIN, b + dy));
+            w = r - x; hh = b - y;
+            if (t.cropMode === "1:1") {
+              // Cuadrado en píxeles reales del video, no en píxeles del recuadro.
+              const pxW = w * vr.vw, pxH = hh * vr.vh;
+              let sidePx = (mode === "n" || mode === "s") ? pxH : (mode === "w" || mode === "e") ? pxW : Math.min(pxW, pxH);
+              const minPx = Math.min(vr.vw, vr.vh) * MIN;
+              sidePx = Math.max(minPx, Math.min(sidePx, (mode.includes("w") ? start.x + start.w : 1 - x) * vr.vw, (mode.includes("n") ? start.y + start.h : 1 - y) * vr.vh));
+              const nw = sidePx / vr.vw, nh = sidePx / vr.vh;
+              if (mode.includes("w")) x = (start.x + start.w) - nw;
+              if (mode.includes("n")) y = (start.y + start.h) - nh;
+              w = nw; hh = nh;
+            }
+          }
+          t.crop = { x, y, w, h: hh };
+          layoutCrop();
+          emit();
+        });
+        const endCDrag = () => { cDrag = null; };
+        cropBox.addEventListener("pointerup", endCDrag);
+        cropBox.addEventListener("pointercancel", endCDrag);
+        media.addEventListener("loadedmetadata", layoutCrop);
+        if (typeof ResizeObserver !== "undefined") new ResizeObserver(layoutCrop).observe(media);
+      }
+
       const el = h("div", null,
-        isVideo ? media : null, track, h("div", { class: "times" }, tLeft, tRight),
+        stage, cropRow, track, h("div", { class: "times" }, tLeft, tRight),
         h("div", { class: "row" }, playSegBtn, playCurBtn, playEndBtn, curLbl),
         h("div", { class: "trim" },
           h("span", null, "Mulai"),
@@ -709,9 +853,10 @@
         if (t.url) URL.revokeObjectURL(t.url);
         t.url = null;
         media.removeAttribute("src");
-        Object.assign(t, { dur: 0, start: 0, end: 0, playhead: 0, peaks: null });
+        Object.assign(t, { dur: 0, start: 0, end: 0, playhead: 0, peaks: null, cropMode: "off", crop: null });
         changed();
         drawWave();
+        layoutCrop();
       };
 
       layout();
@@ -723,7 +868,8 @@
         get start() { return t.start; },
         get end() { return t.end; },
         get len() { return t.end - t.start; },
-        get key() { return t.start.toFixed(3) + "-" + t.end.toFixed(3); },
+        get crop() { return t.crop ? { ...t.crop } : null; },
+        get key() { return t.start.toFixed(3) + "-" + t.end.toFixed(3) + "|" + (t.crop ? [t.crop.x, t.crop.y, t.crop.w, t.crop.h].map((v) => v.toFixed(3)).join(",") : "-"); },
       };
     }
 
@@ -791,6 +937,8 @@
       const calcBar = h("div", { class: "bar", style: "display:none" }, calcBarIn);
       const gridHost = h("div");
       const selLbl = h("div", { class: "row", style: "font-weight:600" });
+      const fpsNote = h("div", { class: "note", style: "display:none" },
+        "30 fps dipilih: di sebagian ponsel stiker bisa terpotong atau tidak sinkron dengan suara. 25 fps atau kurang lebih aman.");
       const legend = h("div", { class: "legend" },
         h("span", null, h("i", { style: "background:var(--ok-bg);border:1px solid var(--ok)" }), "Muat"),
         h("span", null, h("i", { style: "background:var(--warn-bg);border:1px solid var(--warn)" }), "Muat (kualitas diturunkan)"),
@@ -799,6 +947,17 @@
       const syncNum = h("input", { type: "number", min: 0, max: 1000, step: 10, value: store.get("waas-compensacion-ms", 0) });
       syncNum.addEventListener("change", () => { store.set("waas-compensacion-ms", +syncNum.value || 0); api.onUpdate(); });
       const stillChk = h("input", { type: "checkbox", onchange: () => api.onUpdate() });
+      const stereoChk = h("input", { type: "checkbox", onchange: () => api.onUpdate() });
+      // Estéreo a la vista (no en Avanzado): al marcarlo, un aviso con el peso del audio.
+      const stereoNote = h("div", { class: "muted" });
+      const updateStereoNote = () => {
+        const p = getParams();
+        if (!stereoChk.checked || !p || !WAAS.audioPlan) { stereoNote.textContent = ""; return; }
+        const st = WAAS.audioPlan(p.audio.dur, 2);
+        stereoNote.textContent = st.fits
+          ? `Audio stereo sekitar ${fmtB(st.bytes)} (batas 1 MB).`
+          : "Audio stereo tidak muat di 1 MB: perpendek durasi atau matikan stereo.";
+      };
       const advRows = [];
       if (sync) advRows.push(h("div", { class: "row" }, h("span", null, "Kompensasi jeda (ms)"), syncNum,
         h("span", { class: "muted" }, "Biasanya 0. Jika di HP suara terasa telat, gambar akan menunggu jeda ini.")));
@@ -812,7 +971,7 @@
         if (!p) return null;
         const v = p.visual;
         const followsAudio = v.kind === "image" || p.fit !== "independiente";
-        return JSON.stringify([v.kind, fileId(v.file), v.start, v.dur, followsAudio ? p.fit : "", followsAudio ? +p.audio.dur.toFixed(3) : "", f.mode]);
+        return JSON.stringify([v.kind, fileId(v.file), v.start, v.dur, v.crop || null, followsAudio ? p.fit : "", followsAudio ? +p.audio.dur.toFixed(3) : "", f.mode]);
       };
       const fullKey = () => {
         const p = getParams();
@@ -821,7 +980,7 @@
       };
       const fresh = () => !!f.an && f.anKey === key();
       const CALC_HINT = "Analisis segmen sekali untuk memperkirakan ukuran tiap resolusi dan FPS.";
-      const reset = () => { if (f.an) WAAS.release(f.an); f.an = null; f.sel = null; gridHost.textContent = ""; selLbl.textContent = ""; calcInfo.textContent = CALC_HINT; };
+      const reset = () => { if (f.an) WAAS.release(f.an); f.an = null; f.sel = null; gridHost.textContent = ""; selLbl.textContent = ""; fpsNote.style.display = "none"; calcInfo.textContent = CALC_HINT; };
       calcInfo.textContent = CALC_HINT;
 
       const renderGrid = () => {
@@ -849,6 +1008,7 @@
         gridHost.append(h("table", { class: "grid" }, thead, rows));
         const c = f.sel && an.cells.find((x) => x.side === f.sel.side && x.fps === f.sel.fps);
         selLbl.textContent = c ? `Terpilih: ${c.side} px · ${c.fps} fps · ≈ ${fmtB(c.est)}${c.estado === "baja" ? " (kualitas disesuaikan)" : ""}` : "Tidak ada kombinasi yang muat di bawah 1 MB: perpendek durasi segmen.";
+        fpsNote.style.display = c && c.fps > 25 ? "" : "none";
       };
 
       segAjustar.addEventListener("click", () => { f.mode = "ajustar"; api.onUpdate(); });
@@ -875,8 +1035,11 @@
         api.onUpdate();
       });
 
-      const body = [...extras, h("div", { class: "row" }, h("span", null, "Pembingkaian"), h("span", { class: "seg" }, segAjustar, segRecortar))];
-      if (grid) body.push(h("div", { class: "row" }, calcBtn, calcInfo), calcBar, staleLbl, gridHost, selLbl, legend);
+      const stereoRow = h("label", { class: "chk" }, stereoChk,
+        h("span", null, "Pertahankan audio stereo (eksperimental)",
+          h("div", { class: "muted" }, "Default mono, seperti stiker WhatsApp. Stereo memakai sekitar 2× bitrate audio."), stereoNote));
+      const body = [...extras, h("div", { class: "row" }, h("span", null, "Pembingkaian"), h("span", { class: "seg" }, segAjustar, segRecortar)), stereoRow];
+      if (grid) body.push(h("div", { class: "row" }, calcBtn, calcInfo), calcBar, staleLbl, gridHost, selLbl, fpsNote, legend);
       if (advanced) body.push(advanced);
 
       const api = {
@@ -885,6 +1048,7 @@
         setProgress: (frac) => { calcBar.style.display = frac > 0 ? "" : "none"; calcBarIn.style.width = Math.round(frac * 100) + "%"; },
         refresh() {
           const has = !!getParams();
+          updateStereoNote();
           const stale = !!f.an && !fresh();
           staleLbl.style.display = stale ? "" : "none";
           gridHost.style.opacity = stale ? "0.35" : "";
@@ -897,7 +1061,7 @@
         get ready() { return grid ? fresh() && !!f.sel : !!getParams(); },
         reset,
         fullKey,
-        options: () => ({ syncMs: sync ? +syncNum.value || 0 : 0, still: still && stillChk.checked }),
+        options: () => ({ syncMs: sync ? +syncNum.value || 0 : 0, still: still && stillChk.checked, stereo: stereoChk.checked }),
         async prepare(signal, onProgress) {
           const p = getParams();
           if (grid) return { an: f.an, side: f.sel.side, fps: f.sel.fps, audio: p.audio, temp: false };
@@ -1079,7 +1243,7 @@
       const changed = () => form.refresh();
       const fmt = makeFormat({
         getParams: () => (s.file && trimmer.loaded ? {
-          visual: { kind: "video", file: s.file, start: trimmer.start, dur: trimmer.len },
+          visual: { kind: "video", file: s.file, start: trimmer.start, dur: trimmer.len, crop: trimmer.crop },
           audio: { file: s.file, start: trimmer.start, dur: trimmer.len }, fit: "repetir",
         } : null),
       });
@@ -1214,7 +1378,7 @@
         extras: [summary, fitRow, h("div", { class: "row" }, testBtn, h("span", { class: "muted" }, "Pratinjau sinkronisasi animasi & audio."))],
         getParams: () => {
           if (!s.file || !audio.ready) return null;
-          const visual = s.kind === "gif" ? { kind: "gif", file: s.file, start: 0, dur: s.gif.duration } : { kind: "video", file: s.file, start: vTrim.start, dur: vTrim.len };
+          const visual = s.kind === "gif" ? { kind: "gif", file: s.file, start: 0, dur: s.gif.duration } : { kind: "video", file: s.file, start: vTrim.start, dur: vTrim.len, crop: vTrim.crop };
           return { visual, audio: audio.params, fit: fitSel.value };
         },
       });

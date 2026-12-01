@@ -335,9 +335,9 @@ func (s *notificationSoundStore) payload() profile.NotificationSoundsPayload {
 	}
 
 	return profile.NotificationSoundsPayload{
-		Message:       build(profile.SoundKindMessage, settings.Message),
-		Call:          build(profile.SoundKindCall, settings.Call),
-		StickerVolume: settings.StickerVolume,
+		Message: build(profile.SoundKindMessage, settings.Message),
+		Call:    build(profile.SoundKindCall, settings.Call),
+		Volumes: settings.Volumes,
 	}
 }
 

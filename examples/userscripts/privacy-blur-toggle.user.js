@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         WhatsApp Privacy Blur Toggle
 // @namespace    whatsgui
-// @version      1.1.0
-// @description  Menambahkan tombol cepat dan pintasan Alt+B untuk memburamkan daftar chat serta header agar privasi terjaga saat berbagi layar.
+// @version      1.2.0
+// @description  Menambahkan tombol cepat dan pintasan Alt+B untuk memburamkan daftar chat serta header agar privasi terjaga saat berbagi layar. Tombol menempel rapi di tepi kanan header chat.
 // @author       WhatsApp GUI Example
 // @match        https://web.whatsapp.com/*
 // @run-at       document-idle
@@ -33,7 +33,7 @@
     #${BTN_ID} {
       position: fixed;
       top: 12px;
-      right: 96px;
+      right: 12px;
       z-index: 99999;
       display: inline-flex;
       align-items: center;
@@ -66,6 +66,25 @@
     (document.head || document.documentElement).appendChild(style);
   }
 
+  // The chip hangs flush under the chat header, right-aligned to the same gutter
+  // as the header's own buttons: never over them (the header itself is blurred)
+  // and never straddling its border.
+  const GUTTER = 12;
+  let placedAt = "";
+  function place() {
+    const btn = document.getElementById(BTN_ID);
+    if (!btn) return;
+    const header = document.querySelector("#main header") || document.querySelector("#side header");
+    const rect = header && header.getBoundingClientRect();
+    const top = rect && rect.height ? Math.round(rect.bottom + 8) : GUTTER;
+    const right = rect && rect.height ? Math.round(window.innerWidth - rect.right + GUTTER) : GUTTER;
+    const key = top + ":" + right;
+    if (key === placedAt) return; // WhatsApp mutates the DOM constantly; only write on change
+    placedAt = key;
+    btn.style.top = top + "px";
+    btn.style.right = right + "px";
+  }
+
   function applyState() {
     document.documentElement.classList.toggle("wagui-privacy-blur", enabled);
     const btn = document.getElementById(BTN_ID);
@@ -94,7 +113,22 @@
     btn.addEventListener("click", toggle);
     document.body.appendChild(btn);
     applyState();
+    place();
   }
+
+  window.addEventListener("resize", place);
+
+  // Chat switches replace the header element: re-place on the next frames of a
+  // cheap mutation check instead of polling on a timer.
+  let placeRaf = 0;
+  const schedulePlace = () => {
+    if (placeRaf) return;
+    placeRaf = requestAnimationFrame(() => {
+      placeRaf = 0;
+      place();
+    });
+  };
+  new MutationObserver(schedulePlace).observe(document.documentElement, { childList: true, subtree: true });
 
   window.addEventListener("keydown", (event) => {
     if (event.altKey && !event.ctrlKey && !event.metaKey && event.key.toLowerCase() === "b") {

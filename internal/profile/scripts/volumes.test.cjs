@@ -4,7 +4,7 @@ const vm = require('node:vm');
 const fs = require('node:fs');
 const path = require('node:path');
 
-const script = require('./section.cjs').load('sticker_volume.js');
+const script = require('./section.cjs').load('volumes.js');
 
 function setup(initialSounds) {
   const player = { key: null, getPlayingSoundStickerKey: () => player.key };
@@ -55,7 +55,7 @@ const STICKER = 'blob:https://web.whatsapp.com/2f4e7d9a';
 const VOICE_NOTE = 'blob:https://web.whatsapp.com/8c1b0e55';
 
 test('lowers volume of a playing sound sticker', async () => {
-  const { player, makeAudio } = setup({ stickerVolume: 40 });
+  const { player, makeAudio } = setup({ volumes: { sticker: 40 } });
   player.key = 'abc123';
   const sticker = makeAudio(STICKER);
   await sticker.play();
@@ -63,7 +63,7 @@ test('lowers volume of a playing sound sticker', async () => {
 });
 
 test('leaves voice notes and notification audio untouched', async () => {
-  const { player, makeAudio } = setup({ stickerVolume: 40 });
+  const { player, makeAudio } = setup({ volumes: { sticker: 40 } });
   const voice = makeAudio(VOICE_NOTE);
   await voice.play();
   assert.equal(voice.volume, 1);
@@ -75,7 +75,7 @@ test('leaves voice notes and notification audio untouched', async () => {
 });
 
 test('volume at 100 keeps WhatsApp default', async () => {
-  const { player, makeAudio } = setup({ stickerVolume: 100 });
+  const { player, makeAudio } = setup({ volumes: { sticker: 100 } });
   player.key = 'abc123';
   const sticker = makeAudio(STICKER);
   await sticker.play();
@@ -83,12 +83,20 @@ test('volume at 100 keeps WhatsApp default', async () => {
 });
 
 test('live update re-applies volume to the sticker already playing', async () => {
-  const { window, player, makeAudio } = setup({ stickerVolume: 100 });
+  const { window, player, makeAudio } = setup({ volumes: { sticker: 100 } });
   player.key = 'abc123';
   const sticker = makeAudio(STICKER);
   await sticker.play();
   assert.equal(sticker.volume, 1);
 
-  window.__workspaceApplyNotificationSounds({ stickerVolume: 25, message: { mode: 'default', volume: 100 }, call: { mode: 'default', volume: 100 } });
+  window.__workspaceApplyNotificationSounds({ volumes: { sticker: 25 }, message: { mode: 'default', volume: 100 }, call: { mode: 'default', volume: 100 } });
   assert.equal(sticker.volume, 0.25);
+});
+
+test('0 percent mutes the sticker', async () => {
+  const { player, makeAudio } = setup({ volumes: { sticker: 0 } });
+  player.key = 'abc123';
+  const sticker = makeAudio(STICKER);
+  await sticker.play();
+  assert.equal(sticker.volume, 0);
 });

@@ -89,3 +89,42 @@ func TestNotificationSoundValidation(t *testing.T) {
 		t.Fatal("accepted oversized audio file")
 	}
 }
+
+// A settings file written before Volumes existed still had a single
+// stickerVolume; it must load as the "sticker" volume, and 0 must survive as
+// mute instead of being read as "unset".
+func TestNotificationSoundStoreMigratesStickerVolume(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "notification-sounds.json")
+	legacy := `{"message":{"mode":"default","preset":"chime","volume":100},"call":{"mode":"default","preset":"classic","volume":100},"stickerVolume":35}`
+	if err := os.WriteFile(file, []byte(legacy), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	store := newNotificationSoundStore(file, filepath.Join(dir, "sounds"))
+	got, err := store.get()
+	if err != nil {
+		t.Fatalf("get failed: %v", err)
+	}
+	if got.Volumes["sticker"] != 35 {
+		t.Fatalf("sticker volume = %d, want 35", got.Volumes["sticker"])
+	}
+	if got.StickerVolume != 0 {
+		t.Fatalf("legacy key must be dropped after migration, got %d", got.StickerVolume)
+	}
+
+	got.Volumes["sticker"] = 0
+	saved, err := store.set(got)
+	if err != nil {
+		t.Fatalf("set failed: %v", err)
+	}
+	if saved.Volumes["sticker"] != 0 {
+		t.Fatalf("mute was not persisted: %+v", saved.Volumes)
+	}
+	raw, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), "stickerVolume") {
+		t.Fatalf("legacy key was written back: %s", raw)
+	}
+}

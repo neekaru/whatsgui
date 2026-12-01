@@ -808,15 +808,14 @@ html.__workspace-blur-fallback #app:hover { filter: none; }`;
   }
 })();
 
-// --- sticker_volume.js ---
+// --- volumes.js ---
 (() => {
   if (!/(^|\.)whatsapp\.(net|com)$/.test(location.hostname) || window !== window.top) return;
-  if (HTMLMediaElement.prototype.play?.__workspaceStickerVolumeHooked) return;
+  if (HTMLMediaElement.prototype.play?.__workspaceVolumesHooked) return;
 
-  // 5-100, matching the notification sound sliders. 100 keeps WhatsApp's own
-  // behaviour; below that the element's volume is lowered on every sticker play.
-  let volume = 100;
-  let stickerElement = null;
+  // 0-100. 100 keeps WhatsApp's own behaviour, 0 mutes; anything between scales
+  // the element's volume on every play of that source.
+  const volumes = { sticker: 100 };
   let playerModule;
 
   // WhatsApp plays sound stickers with a plain `new Audio()` and never sets a
@@ -835,14 +834,16 @@ html.__workspace-blur-fallback #app:hover { filter: none; }`;
     return Boolean(playerModule && playerModule.getPlayingSoundStickerKey() != null);
   }
 
+  // One entry per controllable audio source. Adding a volume is one key here,
+  // one key in profile.VolumeKeys and one row in VolumeSettings.svelte.
+  const targets = {
+    sticker: { match: (src) => src.startsWith('blob:') && isStickerPlayback(), element: null },
+  };
+
   function clampVolume(percent) {
     const n = Number(percent);
-    if (!Number.isFinite(n) || n <= 0) return 1;
-    return Math.min(1, Math.max(0.05, n / 100));
-  }
-
-  function applyVolume(element) {
-    element.volume = clampVolume(volume);
+    if (!Number.isFinite(n)) return 1;
+    return Math.min(1, Math.max(0, n / 100));
   }
 
   const originalPlay = HTMLMediaElement.prototype.play;
@@ -850,9 +851,13 @@ html.__workspace-blur-fallback #app:hover { filter: none; }`;
   function playWrapper(...args) {
     try {
       const src = this.currentSrc || this.src;
-      if (typeof src === 'string' && src.startsWith('blob:') && isStickerPlayback()) {
-        stickerElement = this;
-        applyVolume(this);
+      if (typeof src === 'string') {
+        for (const key of Object.keys(targets)) {
+          const target = targets[key];
+          if (!target.match(src)) continue;
+          target.element = this;
+          this.volume = clampVolume(volumes[key]);
+        }
       }
     } catch {
       // Never break WhatsApp playback.
@@ -860,25 +865,32 @@ html.__workspace-blur-fallback #app:hover { filter: none; }`;
     return originalPlay.apply(this, args);
   }
 
-  Object.defineProperty(playWrapper, '__workspaceStickerVolumeHooked', { value: true });
+  Object.defineProperty(playWrapper, '__workspaceVolumesHooked', { value: true });
   HTMLMediaElement.prototype.play = playWrapper;
 
-  function applyStickerVolume(next) {
-    const value = typeof next === 'number' ? next : next?.stickerVolume;
-    const n = Number(value);
-    if (Number.isFinite(n) && n > 0) volume = Math.min(100, n);
-    if (stickerElement && !stickerElement.paused) applyVolume(stickerElement);
+  function applyVolumes(next) {
+    const incoming = next && typeof next === 'object' ? next.volumes : null;
+    if (incoming && typeof incoming === 'object') {
+      for (const key of Object.keys(targets)) {
+        const n = Number(incoming[key]);
+        if (Number.isFinite(n)) volumes[key] = Math.min(100, Math.max(0, n));
+      }
+    }
+    for (const key of Object.keys(targets)) {
+      const element = targets[key].element;
+      if (element && !element.paused) element.volume = clampVolume(volumes[key]);
+    }
   }
 
   // Reuse the sounds live-update channel: the workspace sends the whole sounds
-  // payload, sticker volume included.
+  // payload, volumes included.
   const originalApplyConfig = window.__workspaceApplyNotificationSounds;
   window.__workspaceApplyNotificationSounds = function (next) {
-    applyStickerVolume(next);
+    applyVolumes(next);
     return originalApplyConfig ? originalApplyConfig.apply(this, arguments) : undefined;
   };
 
-  if (window.__workspaceNotificationSounds) applyStickerVolume(window.__workspaceNotificationSounds);
+  if (window.__workspaceNotificationSounds) applyVolumes(window.__workspaceNotificationSounds);
 })();
 
 // --- media.js ---

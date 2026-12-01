@@ -12,6 +12,7 @@
   const CAPTURE_MEM_BYTES = 320e6;     // memoria máxima para los cuadros capturados (10 s a 30 fps caben a 512 px)
   const SIDES = [512, 448, 384, 320, 256, 224, 192, 160, 128, 96, 64];
   const FPS_LIST = [30, 25, 20, 15, 12, 10, 8, 6, 5];
+  const MAX_REC_FPS = 25; // tope de la combinación recomendada
   const Q_MIN = 0.15;
   // Calidad WebP por lado: con menos píxeles conviene comprimir menos.
   const Q_BY_SIDE = { 512: 0.75, 448: 0.7, 384: 0.65, 320: 0.6, 256: 0.55, 224: 0.55, 192: 0.5, 160: 0.5, 128: 0.45, 96: 0.45, 64: 0.4 };
@@ -116,12 +117,16 @@
   const srcW = (s) => s.videoWidth || s.displayWidth || s.width;
   const srcH = (s) => s.videoHeight || s.displayHeight || s.height;
 
-  function drawFrame(ctx, v, mode, side) {
+  function drawFrame(ctx, v, mode, side, crop) {
     const vw = srcW(v), vh = srcH(v);
+    const sx = crop ? Math.max(0, crop.x * vw) : 0;
+    const sy = crop ? Math.max(0, crop.y * vh) : 0;
+    const sw = crop ? Math.max(1, Math.min(vw - sx, crop.w * vw)) : vw;
+    const sh = crop ? Math.max(1, Math.min(vh - sy, crop.h * vh)) : vh;
     ctx.clearRect(0, 0, side, side);
-    const s = mode === "recortar" ? Math.max(side / vw, side / vh) : Math.min(side / vw, side / vh);
-    const w = vw * s, h = vh * s;
-    ctx.drawImage(v, (side - w) / 2, (side - h) / 2, w, h);
+    const s = mode === "recortar" ? Math.max(side / sw, side / sh) : Math.min(side / sw, side / sh);
+    const w = sw * s, h = sh * s;
+    ctx.drawImage(v, sx, sy, sw, sh, (side - w) / 2, (side - h) / 2, w, h);
   }
 
   async function probeVideo(file) {
@@ -134,13 +139,13 @@
     }
   }
 
-  function makeSnapper(side, mode) {
+  function makeSnapper(side, mode, crop) {
     const canvas = new OffscreenCanvas(side, side);
     const ctx = canvas.getContext("2d");
     const fpCanvas = new OffscreenCanvas(32, 32);
     const fpCtx = fpCanvas.getContext("2d", { willReadFrequently: true });
     return (v) => {
-      drawFrame(ctx, v, mode, side);
+      drawFrame(ctx, v, mode, side, crop);
       fpCtx.clearRect(0, 0, 32, 32);
       fpCtx.drawImage(canvas, 0, 0, 32, 32);
       const fp = fpCtx.getImageData(0, 0, 32, 32).data;
@@ -150,14 +155,14 @@
 
   // Captura reproduciendo el video y tomando cada cuadro mostrado (requestVideoFrameCallback).
   // Es mucho más rápida que saltar cuadro por cuadro en videos largos.
-  function captureByPlayback(v, t0, dur, fps, side, mode, onProgress, signal) {
+  function captureByPlayback(v, t0, dur, fps, side, mode, onProgress, signal, crop) {
     return new Promise((resolve, reject) => {
       if (typeof v.requestVideoFrameCallback !== "function") return reject(new Error("requestVideoFrameCallback tidak didukung"));
       const n = Math.max(1, Math.round(dur * fps));
       const T = Array.from({ length: n }, (_, k) => t0 + (k + 0.5) / fps);
       const tEnd = t0 + dur;
       const slots = new Array(n);
-      const snap = makeSnapper(side, mode);
+      const snap = makeSnapper(side, mode, crop);
       let next = 0, last = null, pendingFirst = 0, done = false, presented = 0;
       // El elemento se adjunta al documento (casi invisible) para que Chrome componga sus cuadros.
       v.style.cssText = "position:fixed;right:0;bottom:0;width:4px;height:4px;opacity:0.01;pointer-events:none;z-index:-1";
@@ -205,9 +210,9 @@
   }
 
   // Captura saltando cuadro por cuadro (respaldo, más lenta pero no depende de la reproducción).
-  async function captureBySeeking(v, t0, dur, fps, side, mode, onProgress, signal) {
+  async function captureBySeeking(v, t0, dur, fps, side, mode, onProgress, signal, crop) {
     const n = Math.max(1, Math.round(dur * fps));
-    const snap = makeSnapper(side, mode);
+    const snap = makeSnapper(side, mode, crop);
     const maxT = Math.max(0, v.duration - 0.001);
     const slots = [];
     try {
@@ -230,7 +235,7 @@
 
   // Por defecto se salta cuadro por cuadro: es más lento pero exacto (cada instante recibe su cuadro).
   // La reproducción queda como respaldo si un salto se atasca.
-  async function captureFrames(file, start, dur, fps, side, mode, onProgress, signal, method = "saltos") {
+  async function captureFrames(file, start, dur, fps, side, mode, onProgress, signal, method = "saltos", crop = null) {
     const t0 = performance.now();
     let v = await loadVideo(file);
     try {
@@ -242,8 +247,8 @@
         metodo = methods[i];
         try {
           res = metodo === "saltos"
-            ? await captureBySeeking(v, offset + start, dur, fps, side, mode, onProgress, signal)
-            : await captureByPlayback(v, offset + start, dur, fps, side, mode, onProgress, signal);
+            ? await captureBySeeking(v, offset + start, dur, fps, side, mode, onProgress, signal, crop)
+            : await captureByPlayback(v, offset + start, dur, fps, side, mode, onProgress, signal, crop);
           break;
         } catch (e) {
           if ((e && e.name === "AbortError") || i === methods.length - 1) throw e;
@@ -634,35 +639,43 @@
     return { duration: d.duration, channels: d.numberOfChannels, peaks, peakMax: max };
   }
 
-  async function extractAudio(file, start, dur, fadeMs = 0) {
+  // Devuelve un Float32Array por canal: 1 (mono, lo habitual) o 2 si se pide estéreo y el original lo es.
+  async function extractAudio(file, start, dur, fadeMs = 0, stereo = false) {
     const decoded = await decodeAudioFile(file);
     if (decoded.duration < start + 0.05) throw new Error(`Durasi audio ${decoded.duration.toFixed(2)} dtk dan segmen dimulai di ${start.toFixed(2)} dtk`);
     const len = Math.max(1, Math.round(dur * SAMPLE_RATE));
-    const octx = new OfflineAudioContext(1, len, SAMPLE_RATE);
+    const channels = stereo && decoded.numberOfChannels >= 2 ? 2 : 1;
+    const octx = new OfflineAudioContext(channels, len, SAMPLE_RATE);
     const src = octx.createBufferSource();
     src.buffer = decoded;
-    src.connect(octx.destination); // mezcla a mono
+    src.connect(octx.destination); // 1 canal: mezcla a mono; 2: estéreo (5.1 y similares se reducen a estéreo)
     src.start(0, start, dur);
     const rendered = await octx.startRendering();
-    const pcm = rendered.getChannelData(0);
+    const chans = Array.from({ length: channels }, (_, c) => rendered.getChannelData(c));
     // Fundido muy corto en los bordes: un corte a mitad de una onda suena como un "clic".
     if (fadeMs > 0) {
-      const f = Math.min(Math.floor(pcm.length / 2), Math.round((fadeMs / 1000) * SAMPLE_RATE));
-      for (let i = 0; i < f; i++) { const g = i / f; pcm[i] *= g; pcm[pcm.length - 1 - i] *= g; }
+      for (const pcm of chans) {
+        const f = Math.min(Math.floor(pcm.length / 2), Math.round((fadeMs / 1000) * SAMPLE_RATE));
+        for (let i = 0; i < f; i++) { const g = i / f; pcm[i] *= g; pcm[pcm.length - 1 - i] *= g; }
+      }
     }
     let peak = 0, sumsq = 0;
-    for (let i = 0; i < pcm.length; i++) { const a = Math.abs(pcm[i]); if (a > peak) peak = a; sumsq += pcm[i] * pcm[i]; }
-    const rms = Math.sqrt(sumsq / pcm.length);
-    log("info", "audio:pcm", { canalesOriginales: decoded.numberOfChannels, rateOriginal: decoded.sampleRate, duracionAudio: decoded.duration, muestras: pcm.length, pico: +peak.toFixed(4), rms: +rms.toFixed(4) });
+    for (const pcm of chans) for (let i = 0; i < pcm.length; i++) { const a = Math.abs(pcm[i]); if (a > peak) peak = a; sumsq += pcm[i] * pcm[i]; }
+    const rms = Math.sqrt(sumsq / (len * channels));
+    log("info", "audio:pcm", { canalesOriginales: decoded.numberOfChannels, canales: channels, rateOriginal: decoded.sampleRate, duracionAudio: decoded.duration, muestras: len, pico: +peak.toFixed(4), rms: +rms.toFixed(4) });
     if (peak < 0.0005) log("warn", "audio:silencio", "Segmen audio yang dipilih tampak sunyi");
-    return pcm;
+    return chans;
   }
 
-  async function encodeOpus(pcm, bitrate = 32000) {
+  async function encodeOpus(chans, bitrate = 32000) {
     if (typeof AudioEncoder === "undefined") throw new Error("WebCodecs (AudioEncoder) tidak tersedia di browser ini.");
-    const base = { codec: "opus", sampleRate: SAMPLE_RATE, numberOfChannels: 1, bitrate };
+    const nch = chans.length;
+    const base = { codec: "opus", sampleRate: SAMPLE_RATE, numberOfChannels: nch, bitrate };
+    // Mono: el modo de voz, como los stickers de WhatsApp. Estéreo: el modo de música, que conserva más detalle.
+    const opus = nch === 2 ? { frameDuration: 20000, complexity: 10, application: "audio", signal: "music" }
+      : { frameDuration: 20000, complexity: 10, application: "voip", signal: "voice" };
     const candidates = [
-      { ...base, bitrateMode: "variable", opus: { frameDuration: 20000, complexity: 10, application: "voip", signal: "voice" } },
+      { ...base, bitrateMode: "variable", opus },
       { ...base, bitrateMode: "variable", opus: { frameDuration: 20000 } },
       base,
     ];
@@ -688,10 +701,12 @@
     });
     enc.configure(config);
     const BLOCK = 960 * 50;
-    for (let i = 0; i < pcm.length; i += BLOCK) {
-      const n = Math.min(BLOCK, pcm.length - i);
-      const data = new Float32Array(pcm.subarray(i, i + n));
-      const ad = new AudioData({ format: "f32-planar", sampleRate: SAMPLE_RATE, numberOfFrames: n, numberOfChannels: 1, timestamp: Math.round((i / SAMPLE_RATE) * 1e6), data });
+    const total = chans[0].length;
+    for (let i = 0; i < total; i += BLOCK) {
+      const n = Math.min(BLOCK, total - i);
+      const data = new Float32Array(n * nch); // planar: todo el canal 0, luego todo el canal 1
+      chans.forEach((pcm, c) => data.set(pcm.subarray(i, i + n), c * n));
+      const ad = new AudioData({ format: "f32-planar", sampleRate: SAMPLE_RATE, numberOfFrames: n, numberOfChannels: nch, timestamp: Math.round((i / SAMPLE_RATE) * 1e6), data });
       enc.encode(ad);
       ad.close();
     }
@@ -745,11 +760,11 @@
     dv.setUint32(22, oggCrc(page), true);
     return page;
   }
-  function buildOggOpus(packets, preSkip, totalSamples) {
+  function buildOggOpus(packets, preSkip, totalSamples, channels = 1) {
     const serial = (Math.random() * 0xffffffff) >>> 0;
     const head = new Uint8Array(19);
     head.set(te.encode("OpusHead"), 0);
-    head[8] = 1; head[9] = 1;
+    head[8] = 1; head[9] = channels; // versión 1; canales (familia de mapeo 0: 1 o 2)
     new DataView(head.buffer).setUint16(10, preSkip, true);
     new DataView(head.buffer).setUint32(12, SAMPLE_RATE, true);
     const vendor = te.encode("WAAudioStickers");
@@ -781,7 +796,7 @@
     try {
       const ctx = new OfflineAudioContext(1, SAMPLE_RATE, SAMPLE_RATE);
       const buf = await ctx.decodeAudioData(bytes.slice().buffer);
-      return { ok: true, duracion: +buf.duration.toFixed(3) };
+      return { ok: true, duracion: +buf.duration.toFixed(3), canales: buf.numberOfChannels };
     } catch (e) {
       return { ok: false, error: String(e && e.message ? e.message : e) };
     }
@@ -864,7 +879,7 @@
     const capProg = (t, f) => prog(t, f * 0.8);
     const captured = visual.kind === "gif"
       ? await captureAnimation(visual.file, capDur, captureFps, captureSide, mode, capProg, signal)
-      : await captureFrames(visual.file, visual.start || 0, capDur, captureFps, captureSide, mode, capProg, signal);
+      : await captureFrames(visual.file, visual.start || 0, capDur, captureFps, captureSide, mode, capProg, signal, "saltos", visual.crop || null);
     let frames = null;
     try {
       frames = fitTimeline(captured, capDur, dur, captureFps, fit);
@@ -911,8 +926,10 @@
         const estado = est <= SAFE_BYTES ? "ok" : estMin <= SAFE_BYTES ? "baja" : "no";
         cells.push({ side, fps, est: Math.round(est), estMin: Math.round(estMin), estado, score: score(side, fps) });
       }
-      const pick = (st) => cells.filter((c) => c.estado === st).sort((x, y) => y.score - x.score)[0];
-      const auto = pick("ok") || pick("baja") || null;
+      // La recomendada (★) no pasa de 25 fps: a 30 fps algunos celulares cortan el sticker o lo
+      // desfasan del audio. 30 fps sigue disponible en la tabla, y solo se recomienda si nada más cabe.
+      const pick = (st, maxFps = Infinity) => cells.filter((c) => c.estado === st && c.fps <= maxFps).sort((x, y) => y.score - x.score)[0];
+      const auto = pick("ok", MAX_REC_FPS) || pick("baja", MAX_REC_FPS) || pick("ok") || pick("baja") || null;
       const an = { ...base, frames, captureFps, captureSide, sampleBytes, distinct, cells, auto, ms: Math.round(performance.now() - t0) };
       log("info", "analizar:resultado", {
         ms: an.ms, captureFps, captureSide, distintos: distinct, muestra: M,
@@ -934,8 +951,17 @@
     an.frames = null;
   }
 
+  // Tasa de bits y peso máximo del audio para una duración: baja en clips largos para no pasar de
+  // 1 MB (límite de WhatsApp para el audio). En estéreo se usa el doble (unos 32 kbps por canal).
+  function audioPlan(dur, channels = 1) {
+    const [minBr, maxBr] = channels === 2 ? [24000, 64000] : [12000, 32000];
+    const bitrate = Math.max(minBr, Math.min(maxBr, Math.floor((0.9 * MAX_AUDIO_BYTES * 8) / dur)));
+    const bytes = Math.round((bitrate / 8) * dur);
+    return { bitrate, bytes, fits: bytes <= 0.97 * MAX_AUDIO_BYTES, maxMinutes: Math.floor((0.9 * MAX_AUDIO_BYTES * 8) / minBr / 60) };
+  }
+
   // Paso 2: codifica el audio y el sticker con la combinación elegida.
-  async function create(an, { side, fps, syncMs = 0, still = false, audio = null, onProgress, signal, packName = "", publisher = "" }) {
+  async function create(an, { side, fps, syncMs = 0, still = false, stereo = false, audio = null, onProgress, signal, packName = "", publisher = "" }) {
     if (!an || !an.frames) throw new Error("Hitung opsi segmen terlebih dahulu");
     syncMs = Math.max(0, Math.min(1000, Math.round(+syncMs || 0)));
     still = !!still && an.visual.kind === "image";
@@ -948,18 +974,19 @@
       if (Math.abs(A.dur - an.audio.dur) > 0.002) throw new Error("Durasi audio berubah: hitung ulang opsi terlebih dahulu");
     }
     const cell = an.cells.find((c) => c.side === side && c.fps === fps);
-    log("info", "crear:parametros", { side, fps, compensacionMs: syncMs, estatico: still, estimado: cell && cell.est, estado: cell && cell.estado });
+    log("info", "crear:parametros", { side, fps, compensacionMs: syncMs, estatico: still, estereo: !!stereo, estimado: cell && cell.est, estado: cell && cell.estado });
 
-    // Audio: la tasa de bits baja en clips largos para no pasar de 1 MB (límite de WhatsApp).
-    const bitrate = Math.max(12000, Math.min(32000, Math.floor((0.9 * MAX_AUDIO_BYTES * 8) / A.dur)));
-    if ((bitrate / 8) * A.dur > 0.97 * MAX_AUDIO_BYTES) throw new Error(`Dengan durasi ${Math.round(A.dur)} dtk, audio melebihi batas 1 MB WhatsApp.`);
     prog("Mengekstrak audio…", 0);
     // Un audio aparte se corta donde el usuario quiera: se suaviza el corte para evitar clics.
-    const pcm = await extractAudio(A.file, A.start, A.dur, A.file !== an.visual.file ? 8 : 0);
+    const pcm = await extractAudio(A.file, A.start, A.dur, A.file !== an.visual.file ? 8 : 0, stereo);
+    const nch = pcm.length;
+    const ap = audioPlan(A.dur, nch);
+    const bitrate = ap.bitrate;
+    if (!ap.fits) throw new Error(`Dengan durasi ${Math.round(A.dur)} dtk, audio melebihi batas 1 MB WhatsApp (maksimum sekitar ${ap.maxMinutes} menit).`);
     checkAbort(signal);
     prog("Mengenkode audio…", 0.05);
     const { packets, preSkip, config } = await encodeOpus(pcm, bitrate);
-    const ogg = buildOggOpus(packets, preSkip, pcm.length);
+    const ogg = buildOggOpus(packets, preSkip, pcm[0].length, nch);
     if (ogg.length > MAX_AUDIO_BYTES) throw new Error(`Ukuran audio ${Math.round(ogg.length / 1000)} KB (maksimum 1000 KB)`);
     const soundSha = await sha256b64(ogg);
     const oggCheck = await verifyOgg(ogg);
@@ -973,7 +1000,7 @@
       duracion: dur, duracionAudio: A.dur, segundosAudio: Math.max(1, Math.round(A.dur)),
       fps: an.visual.kind === "image" ? null : w.fps, calidad: w.q, lado: w.side, cuadros: w.frames, isAnimated: !still,
       compensacionMs: syncMs, webpBytes: w.bytes.length, estimado: cell && cell.est,
-      oggBytes: ogg.length, audioKbps: Math.round(bitrate / 1000), soundSha256: soundSha, paquete: exifMeta["sticker-pack-name"] || "", autor: exifMeta["sticker-pack-publisher"] || "",
+      oggBytes: ogg.length, audioKbps: Math.round(bitrate / 1000), canalesAudio: nch, soundSha256: soundSha, paquete: exifMeta["sticker-pack-name"] || "", autor: exifMeta["sticker-pack-publisher"] || "",
       msTotal: Math.round(performance.now() - t0),
     };
     log("info", "crear:resultado", info);
@@ -982,7 +1009,7 @@
   }
 
   // Atajo (pruebas): analizar + elegir (automático o fijo) + crear.
-  async function convert({ file, start = 0, duration, mode = "ajustar", visual, audio, fit, still = false, syncMs = 0, side = "auto", fps = "auto", onProgress, signal }) {
+  async function convert({ file, start = 0, duration, mode = "ajustar", visual, audio, fit, still = false, stereo = false, syncMs = 0, side = "auto", fps = "auto", onProgress, signal }) {
     const an = await analyze({ file, start, duration, mode, visual, audio, fit, onProgress, signal });
     try {
       let c = an.auto;
@@ -991,7 +1018,7 @@
         c = ok.sort((x, y) => y.score - x.score)[0];
       }
       if (!c) throw new Error("Tidak ada kombinasi yang muat di bawah 1 MB untuk segmen ini");
-      const r = await create(an, { side: c.side, fps: c.fps, syncMs, still, onProgress, signal });
+      const r = await create(an, { side: c.side, fps: c.fps, syncMs, still, stereo, onProgress, signal });
       r.analysis = { auto: an.auto, cells: an.cells, ms: an.ms, captureFps: an.captureFps, captureSide: an.captureSide };
       return r;
     } finally {
@@ -1024,6 +1051,7 @@
   WAAS.analyze = analyze;
   WAAS.retagWebp = retagWebp;
   WAAS.create = create;
+  WAAS.audioPlan = audioPlan;
   WAAS.release = release;
   WAAS.limits = { SIDE, MAX_STICKER_BYTES, MAX_AUDIO_BYTES, SIDES, FPS_LIST };
   WAAS._internals = { buildOggOpus, buildAnimatedWebp, buildStillWebp, fitTimeline, exifWhatsApp, readChunks, plan, sha256b64, score };

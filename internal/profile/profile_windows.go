@@ -82,7 +82,7 @@ func Run(name string) error {
 	sounds := NotificationSoundsPayload{
 		Message:       NotificationSoundChannel{Mode: SoundModeDefault, Preset: MessageSoundPresets[0], Volume: 100},
 		Call:          NotificationSoundChannel{Mode: SoundModeDefault, Preset: CallSoundPresets[0], Volume: 100},
-		StickerVolume: 100,
+		Volumes:       DefaultVolumes(),
 	}
 	if start.Sounds != nil {
 		sounds = *start.Sounds

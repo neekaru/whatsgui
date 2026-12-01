@@ -11,8 +11,12 @@ Svelte 5 + Bits UI render the shell.
 - **Tray** — closing the window hides it to the tray; profiles keep counting
   messages. Menu: *Buka WhatsApp*, unread total, *Jangan Ganggu* (Do Not
   Disturb, with an optional daily local-time window), *Keluar*.
-- **Notifications** — photo notifications (see below), custom message/call
-  sounds, and a sticker audio volume control.
+- **Notifications** — photo notifications (see below) and custom message/call
+  sounds.
+- **Volume** — per-source playback volume (0–100%, 0 mutes) inside WhatsApp;
+  currently the sound stickers. A new volume is one default in
+  `profile.DefaultVolumes`, one target in the preload `volumes` section, and one
+  row in `VolumeSettings.svelte`.
 - **Downloads** — per-profile download directory, accept/rename prompt,
   preview, and *open* / *show in folder*.
 - **Userscripts** — `.user.js` manager with an offline-intellisense Monaco

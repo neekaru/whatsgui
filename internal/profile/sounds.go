@@ -52,14 +52,22 @@ type NotificationSoundChoice struct {
 	Volume   int    `json:"volume"`
 }
 
+// DefaultVolume is the playback volume (percent) used when a key has no value.
+const DefaultVolume = 100
+
 // NotificationSoundSettings stores the workspace's notification audio choices.
 type NotificationSoundSettings struct {
 	Message NotificationSoundChoice `json:"message"`
 	Call    NotificationSoundChoice `json:"call"`
-	// StickerVolume is the playback volume (percent) of sound stickers inside
-	// WhatsApp. It is not a notification sound, but it shares this persisted
-	// workspace-wide audio settings file.
-	StickerVolume int `json:"stickerVolume"`
+	// Volumes holds the playback volume (percent, 0 = mute) of each in-page
+	// audio source. It shares this persisted workspace-wide audio settings file
+	// with the notification sounds. A new volume is one default in
+	// DefaultVolumes, one target in the preload `volumes` section, and one row in
+	// VolumeSettings.svelte.
+	Volumes map[string]int `json:"volumes"`
+	// StickerVolume is the pre-Volumes key. It is migrated into Volumes on load
+	// and never written again.
+	StickerVolume int `json:"stickerVolume,omitempty"`
 }
 
 // NotificationSoundChannel is the runtime audio payload sent to profile workers.
@@ -73,9 +81,9 @@ type NotificationSoundChannel struct {
 
 // NotificationSoundsPayload carries resolved sound sources into WhatsApp pages.
 type NotificationSoundsPayload struct {
-	Message       NotificationSoundChannel `json:"message"`
-	Call          NotificationSoundChannel `json:"call"`
-	StickerVolume int                      `json:"stickerVolume"`
+	Message NotificationSoundChannel `json:"message"`
+	Call    NotificationSoundChannel `json:"call"`
+	Volumes map[string]int           `json:"volumes"`
 }
 
 func DefaultNotificationSoundChoice(kind string) NotificationSoundChoice {
@@ -92,10 +100,25 @@ func DefaultNotificationSoundChoice(kind string) NotificationSoundChoice {
 
 func DefaultNotificationSoundSettings() NotificationSoundSettings {
 	return NotificationSoundSettings{
-		Message:       DefaultNotificationSoundChoice(SoundKindMessage),
-		Call:          DefaultNotificationSoundChoice(SoundKindCall),
-		StickerVolume: 100,
+		Message: DefaultNotificationSoundChoice(SoundKindMessage),
+		Call:    DefaultNotificationSoundChoice(SoundKindCall),
+		Volumes: DefaultVolumes(),
 	}
+}
+
+// DefaultVolumes is the playback volume of every controlled source.
+func DefaultVolumes() map[string]int {
+	return map[string]int{"sticker": DefaultVolume}
+}
+
+// NormalizeVolumes clamps every volume to 0-100 and fills in the defaults, so a
+// key added to the UI survives a save/load round trip.
+func NormalizeVolumes(in map[string]int) map[string]int {
+	out := DefaultVolumes()
+	for key, value := range in {
+		out[key] = min(DefaultVolume, max(0, value))
+	}
+	return out
 }
 
 func SoundMimeTypeForExt(ext string) (string, bool) {
@@ -164,11 +187,12 @@ func NormalizeNotificationSoundSettings(settings NotificationSoundSettings) (Not
 	if err != nil {
 		return NotificationSoundSettings{}, err
 	}
-	stickerVolume := settings.StickerVolume
-	if stickerVolume <= 0 || stickerVolume > 100 {
-		stickerVolume = 100
+	volumes := settings.Volumes
+	if len(volumes) == 0 && settings.StickerVolume > 0 {
+		// Pre-Volumes file: its single sticker volume becomes the "sticker" key.
+		volumes = map[string]int{"sticker": settings.StickerVolume}
 	}
-	return NotificationSoundSettings{Message: msg, Call: call, StickerVolume: stickerVolume}, nil
+	return NotificationSoundSettings{Message: msg, Call: call, Volumes: NormalizeVolumes(volumes)}, nil
 }
 
 // ForPage returns a lightweight copy without inline DataURL blobs so preload
@@ -183,9 +207,9 @@ func (p NotificationSoundsPayload) ForPage() NotificationSoundsPayload {
 		return ch
 	}
 	return NotificationSoundsPayload{
-		Message:       strip(p.Message),
-		Call:          strip(p.Call),
-		StickerVolume: p.StickerVolume,
+		Message: strip(p.Message),
+		Call:    strip(p.Call),
+		Volumes: p.Volumes,
 	}
 }
 

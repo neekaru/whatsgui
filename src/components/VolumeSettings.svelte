@@ -3,24 +3,45 @@
   import { Check, Volume2 } from "@lucide/svelte";
   import { Workspace, events, type NotificationSoundSettings } from "../lib/mygo";
 
+  /**
+   * One row per in-page audio source the workspace can control. Adding a volume
+   * is one entry here plus its key in internal/profile/sounds.go and a target in
+   * the preload `volumes` section.
+   */
+  const CONTROLS: { key: string; label: string; desc: string }[] = [
+    {
+      key: "sticker",
+      label: "Volume Stiker Audio",
+      desc: "Stiker bersuara saat diputar di WhatsApp. Pesan suara dan panggilan tetap memakai volume WhatsApp.",
+    },
+  ];
+
+  const clamp = (value: number) => Math.min(100, Math.max(0, Math.round(value)));
+
   let sounds = $state<NotificationSoundSettings | null>(null);
-  let draft = $state(100);
+  let draft = $state<Record<string, number>>({});
   let error = $state("");
   let saving = $state(false);
   let saved = $state(false);
   let savedTimer: ReturnType<typeof setTimeout> | undefined;
 
+  const seedDraft = (value: NotificationSoundSettings) => {
+    const next: Record<string, number> = {};
+    for (const control of CONTROLS) next[control.key] = clamp(value.volumes?.[control.key] ?? 100);
+    draft = next;
+  };
+
   onMount(() => {
     let live = true;
     const off = events.notificationSoundsChanged.on((value) => {
       sounds = value;
-      if (!saving) draft = value.stickerVolume;
+      if (!saving) seedDraft(value);
     });
     void Workspace.getNotificationSounds()
       .then((value) => {
         if (!live) return;
         sounds = value;
-        draft = value.stickerVolume;
+        seedDraft(value);
       })
       .catch((e: unknown) => {
         if (live) error = e instanceof Error ? e.message : String(e);
@@ -34,9 +55,10 @@
 
   async function apply() {
     if (!sounds || saving) return;
-    const clamped = Math.min(100, Math.max(5, Math.round(draft)));
-    const next: NotificationSoundSettings = { ...sounds, stickerVolume: clamped };
-    draft = clamped;
+    const volumes: Record<string, number> = { ...sounds.volumes };
+    for (const control of CONTROLS) volumes[control.key] = clamp(draft[control.key] ?? 100);
+    const next: NotificationSoundSettings = { ...sounds, volumes };
+    draft = { ...volumes };
     saving = true;
     error = "";
     try {
@@ -60,8 +82,8 @@
     <section class="settings-section">
       <header class="settings-section-head">
         <div>
-          <h3 class="settings-section-title">Volume Stiker Audio</h3>
-          <p class="settings-section-desc">Volume stiker bersuara saat diputar di WhatsApp. Berlaku langsung ke semua profil.</p>
+          <h3 class="settings-section-title">Volume</h3>
+          <p class="settings-section-desc">Volume audio yang diputar di WhatsApp. Berlaku langsung ke semua profil.</p>
         </div>
         <div class="settings-section-actions">
           {#if saved}
@@ -77,29 +99,31 @@
       </header>
 
       <div class="setting-list">
-        <div class="setting-item">
-          <div class="setting-item-info">
-            <span class="setting-item-label">Volume putar stiker</span>
-            <p class="setting-item-desc">5%–100%. Pesan suara dan panggilan tetap memakai volume WhatsApp.</p>
+        {#each CONTROLS as control (control.key)}
+          <div class="setting-item">
+            <div class="setting-item-info">
+              <span class="setting-item-label">{control.label}</span>
+              <p class="setting-item-desc">0%–100%. {control.desc}</p>
+            </div>
+            <div class="sound-volume-inline">
+              <Volume2 size={14} aria-hidden="true" />
+              <input
+                id={`volume-${control.key}`}
+                type="range"
+                min="0"
+                max="100"
+                step="1"
+                aria-label={control.label}
+                value={draft[control.key] ?? 100}
+                disabled={saving}
+                oninput={(e) => {
+                  draft = { ...draft, [control.key]: Number(e.currentTarget.value) };
+                }}
+              />
+              <span>{draft[control.key] ?? 100}%</span>
+            </div>
           </div>
-          <div class="sound-volume-inline">
-            <Volume2 size={14} aria-hidden="true" />
-            <input
-              id="sticker-volume"
-              type="range"
-              min="5"
-              max="100"
-              step="5"
-              aria-label="Volume stiker audio"
-              value={draft}
-              disabled={saving}
-              oninput={(e) => {
-                draft = Number(e.currentTarget.value);
-              }}
-            />
-            <span>{draft}%</span>
-          </div>
-        </div>
+        {/each}
       </div>
     </section>
   {:else if !error}

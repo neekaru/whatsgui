@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Stiker Audio WhatsApp (WA-audio-stickers)
 // @namespace    whatsgui
-// @version      0.7.2
+// @version      0.8.1
 // @description  Menambahkan pilihan Stiker Biasa atau Stiker Audio saat menekan tombol Buat (ic-add) di panel stiker WhatsApp Web.
 // @author       Shirtep (extension) & WhatsApp GUI
 // @match        https://web.whatsapp.com/*
