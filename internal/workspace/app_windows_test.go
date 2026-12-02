@@ -67,7 +67,12 @@ func runInstanceSmoke(root string) error {
 					mygo.App.Quit()
 					return
 				}
-				windows[0].Hide()
+				windows[0].Close()
+				if windows[0].IsDestroyed() || windows[0].IsVisible() {
+					failure = fmt.Errorf("closing the workspace did not hide it to the tray")
+					windows[0].Destroy()
+					return
+				}
 				fmt.Fprintln(os.Stdout, "workspace hidden")
 			})
 		})

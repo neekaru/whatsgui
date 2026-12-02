@@ -1,9 +1,12 @@
 package workspace
 
 import (
+	"context"
+	"io"
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo"
 	"golang.org/x/sys/windows"
@@ -114,6 +117,51 @@ func TestTabPersistenceAndValidation(t *testing.T) {
 	}
 	if _, err := openWorkspace(); err == nil {
 		t.Fatal("konfigurasi rusak ditimpa diam-diam")
+	}
+}
+
+func TestWorkspaceCloseDrainsProfilesTogether(t *testing.T) {
+	w := &Workspace{tray: newTrayState(""), processes: make(map[string]*profileProcess)}
+	draining := make(chan struct{}, 2)
+	release, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	for _, id := range []string{"first", "second"} {
+		reader, writer := io.Pipe()
+		t.Cleanup(func() { writer.Close() })
+		p := &profileProcess{input: writer, done: make(chan struct{})}
+		w.processes[id] = p
+		go func() {
+			_, _ = io.Copy(io.Discard, reader)
+			_ = reader.Close()
+			draining <- struct{}{}
+			<-release.Done()
+			close(p.done)
+		}()
+	}
+
+	finished := make(chan struct{})
+	go func() {
+		w.close()
+		close(finished)
+	}()
+	deadline := time.After(5 * time.Second)
+	for range 2 {
+		select {
+		case <-draining:
+		case <-deadline:
+			t.Fatal("profiles did not both start shutting down before either finished")
+		}
+	}
+	select {
+	case <-finished:
+		t.Fatal("workspace quit before the profiles finished")
+	default:
+	}
+	cancel()
+	select {
+	case <-finished:
+	case <-deadline:
+		t.Fatal("workspace did not quit after the profiles finished")
 	}
 }
 

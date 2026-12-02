@@ -128,7 +128,7 @@ func (c *connection) receive() (Command, error) {
 		if !validUserscripts(cmd.Userscripts) {
 			return cmd, errors.New("daftar userscript tidak valid")
 		}
-	case "reload", "quit", "devtools", "snapshot":
+	case "reload", "devtools", "snapshot":
 	case "click":
 		if len(cmd.Token) > 128 {
 			return cmd, errors.New("token notifikasi terlalu panjang")

@@ -167,7 +167,7 @@ func (w *worker) open(cancel context.CancelFunc) {
 	if err := w.page.LoadURL(whatsappOrigin + "/"); err != nil {
 		w.report(err)
 	}
-	go w.readCommands()
+	go w.readCommands(cancel)
 }
 
 func (w *worker) configureWindow(win *mygo.Window) {
@@ -215,8 +215,10 @@ func (w *worker) configurePage(page *mygo.Page) {
 	})
 }
 
-func (w *worker) readCommands() {
+func (w *worker) readCommands(cancel context.CancelFunc) {
 	defer mygo.App.Quit()
+	// Unblock pending WebView callbacks before asking MyGo to close windows.
+	defer cancel()
 	for {
 		cmd, err := w.conn.receive()
 		if err != nil {
@@ -283,8 +285,6 @@ func (w *worker) readCommands() {
 				default:
 				}
 			}
-		case "quit":
-			return
 		case "devtools":
 			// WebView2 opens the inspector in a window of its own and reports
 			// success by setting the flag; a closed flag means the runtime

@@ -11,8 +11,8 @@ import (
 )
 
 func TestProfileProtocolAndOrigins(t *testing.T) {
-	conn := newConnection(strings.NewReader("{\"action\":\"start\"}\n{\"action\":\"reload\"}\n{\"action\":\"devtools\"}\n{\"action\":\"quit\"}\n"), &bytes.Buffer{})
-	for _, action := range []string{"start", "reload", "devtools", "quit"} {
+	conn := newConnection(strings.NewReader("{\"action\":\"start\"}\n{\"action\":\"reload\"}\n{\"action\":\"devtools\"}\n"), &bytes.Buffer{})
+	for _, action := range []string{"start", "reload", "devtools"} {
 		cmd, err := conn.receive()
 		if err != nil || cmd.Action != action {
 			t.Fatalf("perintah terbuffer hilang: %+v %v", cmd, err)

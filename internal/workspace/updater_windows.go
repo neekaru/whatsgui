@@ -185,8 +185,9 @@ func (w *Workspace) InstallUpdate() error {
 			return
 		}
 		emitProgress(UpdateProgress{Stage: "ready"})
-		w.close()
-		mygo.App.Relaunch()
+		if w.close() {
+			mygo.App.Relaunch()
+		}
 	}()
 	return nil
 }

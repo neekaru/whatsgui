@@ -86,7 +86,7 @@ func (w *Workspace) shutdownTray() {
 
 // showWindow brings the window back from the tray.
 func (w *Workspace) showWindow() {
-	if w.window == nil || w.window.IsDestroyed() {
+	if w.closing.Load() || w.window == nil || w.window.IsDestroyed() {
 		return
 	}
 	w.window.Show()
@@ -228,10 +228,9 @@ func scaleTo(src image.Image, size int) image.Image {
 
 // Quit shuts the profiles down and leaves the app, whatever the window shows.
 func (w *Workspace) Quit() {
-	w.quitOnce.Do(func() {
-		go func() {
-			w.close()
+	go func() {
+		if w.close() {
 			mygo.App.Quit()
-		}()
-	})
+		}
+	}()
 }

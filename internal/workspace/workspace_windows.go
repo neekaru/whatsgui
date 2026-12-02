@@ -96,7 +96,6 @@ type Workspace struct {
 	processes     map[string]*profileProcess
 	bounds        Bounds
 	closing       atomic.Bool
-	quitOnce      sync.Once
 	tray             *trayState
 	notifications    sync.Map
 	notifyMu         sync.Mutex
@@ -828,7 +827,11 @@ func (w *Workspace) stop(id string) {
 	}
 	p.stopping.Store(true)
 	delete(w.processes, id)
-	w.send(p, "quit")
+	w.stopProcess(p)
+}
+
+func (w *Workspace) stopProcess(p *profileProcess) {
+	// EOF asks the worker to quit without waiting for another pipe write.
 	p.input.Close()
 	select {
 	case <-p.done:
@@ -855,16 +858,24 @@ func (w *Workspace) place() {
 		}
 	})
 }
-func (w *Workspace) close() {
+func (w *Workspace) close() bool {
 	if !w.closing.CompareAndSwap(false, true) {
-		return
+		return false
 	}
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	for id := range w.processes {
-		w.stop(id)
-	}
+	w.hideWindow()
 	w.shutdownTray()
+
+	w.mu.Lock()
+	processes := w.processes
+	w.processes = nil
+	w.mu.Unlock()
+
+	var stopping sync.WaitGroup
+	for _, p := range processes {
+		stopping.Go(func() { w.stopProcess(p) })
+	}
+	stopping.Wait()
+	return true
 }
 
 func notificationContent(tabName, rawTitle, rawBody string) (title, body string) {
