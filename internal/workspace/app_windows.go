@@ -21,6 +21,7 @@ func Run() error {
 			MinWidth: 720, MinHeight: 540, StateKey: "workspace",
 			BackgroundColor: "#10191d", URL: "/", Hidden: true,
 			TitleBarStyle: mygo.TitleBarHidden, HideWindowButtons: true,
+			Page: mygo.PageOptions{ZoomControl: true},
 		})
 		workspace.window = win
 		// MyGo restores partially visible windows too. Fit before Show so an

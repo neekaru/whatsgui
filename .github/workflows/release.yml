@@ -10,7 +10,7 @@ on:
         required: false
         default: "windows/amd64,windows/arm64"
       version:
-        description: "Optional version override (e.g. 0.1.1)"
+        description: "Optional version override for branch runs (e.g. 1.2.3); tag runs use the tag"
         required: false
         default: ""
 
@@ -35,10 +35,11 @@ jobs:
         shell: bash
         env:
           CGO_ENABLED: "0"
-          APP_VERSION: ${{ inputs.version }}
+          BUILD_PLATFORM: ${{ inputs.platform || 'windows/amd64,windows/arm64' }}
+          BUILD_VERSION: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || inputs.version }}
           MYGO_UPDATER_PUBLIC_KEY: ${{ secrets.MYGO_UPDATER_PUBLIC_KEY }}
           MYGO_UPDATER_PRIVATE_KEY: ${{ secrets.MYGO_UPDATER_PRIVATE_KEY }}
-        run: bun run build -- -platform "${{ inputs.platform || 'windows/amd64,windows/arm64' }}"
+        run: bun run build -- -skip-build-command -platform "$BUILD_PLATFORM" -version "$BUILD_VERSION"
 
       - name: Package portable archives
         shell: pwsh

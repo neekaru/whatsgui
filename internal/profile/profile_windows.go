@@ -139,6 +139,7 @@ func (w *worker) open(cancel context.CancelFunc) {
 		Page: mygo.PageOptions{
 			PreloadScript:  w.preload(),
 			TrustedOrigins: []string{whatsappOrigin},
+			ZoomControl:    true,
 			// The workspace offers the inspector to users of release builds.
 			DevTools: mygo.DevToolsEnabled,
 		},
@@ -205,6 +206,7 @@ func (w *worker) configurePage(page *mygo.Page) {
 				Page: mygo.PageOptions{
 					PreloadScript:  w.preload(),
 					TrustedOrigins: []string{whatsappOrigin},
+					ZoomControl:    true,
 				},
 			}
 		}

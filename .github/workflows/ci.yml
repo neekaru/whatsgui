@@ -32,7 +32,7 @@ jobs:
         shell: bash
         env:
           CGO_ENABLED: "0"
-        run: bun run build -- -platform windows/amd64
+        run: bun run build -- -skip-build-command -platform windows/amd64
 
       - name: Upload Windows build artifacts
         uses: actions/upload-artifact@v7
