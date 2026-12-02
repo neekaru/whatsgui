@@ -142,6 +142,10 @@ func (w *worker) open(cancel context.CancelFunc) {
 			ZoomControl:    true,
 			// The workspace offers the inspector to users of release builds.
 			DevTools: mygo.DevToolsEnabled,
+
+			// Profiles keep syncing while their tab is hidden or the app is in the tray.
+			// WebView2 takes this setting from the first page in the worker.
+			BackgroundThrottling: mygo.ThrottlingOff,
 		},
 	})
 	win.OnClosed(cancel)
