@@ -1,16 +1,24 @@
 package workspace
 
 import (
+	"bytes"
 	"cmp"
 	"encoding/base64"
 	"errors"
-	"net/http"
+	"image"
+	_ "image/gif"
+	_ "image/jpeg"
+	"image/png"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 
 	"github.com/egoist/mygo"
+	_ "golang.org/x/image/bmp"
+	"golang.org/x/image/draw"
+	_ "golang.org/x/image/webp"
 	"whatsappgui-new/internal/profile"
 )
 
@@ -372,20 +380,46 @@ func (w *Workspace) DownloadPreview(id string) (string, error) {
 	default:
 		return "", nil
 	}
+	// Decoding expands compressed files. Let only one preview hold its decoded
+	// image at a time, including when several download events arrive together.
+	w.previewMu.Lock()
+	defer w.previewMu.Unlock()
 	const maxPreviewBytes = 5 << 20
-	info, err := os.Stat(item.Path)
-	if err != nil || info.IsDir() || info.Size() == 0 || info.Size() > maxPreviewBytes {
-		return "", nil
-	}
-	data, err := os.ReadFile(item.Path)
+	f, err := os.Open(item.Path)
 	if err != nil {
 		return "", nil
 	}
-	mime := http.DetectContentType(data)
-	switch mime {
-	case "image/png", "image/jpeg", "image/gif", "image/webp", "image/bmp":
-		return "data:" + mime + ";base64," + base64.StdEncoding.EncodeToString(data), nil
-	default:
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil || !info.Mode().IsRegular() || info.Size() == 0 || info.Size() > maxPreviewBytes {
 		return "", nil
 	}
+	data, err := io.ReadAll(io.LimitReader(f, maxPreviewBytes+1))
+	if err != nil || len(data) > maxPreviewBytes {
+		return "", nil
+	}
+	const maxPixels = 16_000_000
+	r := bytes.NewReader(data)
+	cfg, _, err := image.DecodeConfig(r)
+	if err != nil || cfg.Width <= 0 || cfg.Height <= 0 || cfg.Width > maxPixels/cfg.Height {
+		return "", nil
+	}
+	r.Reset(data)
+	img, _, err := image.Decode(r)
+	if err != nil {
+		return "", nil
+	}
+	const maxSide = 192
+	b := img.Bounds()
+	if side := max(b.Dx(), b.Dy()); side > maxSide {
+		dst := image.NewNRGBA(image.Rect(0, 0, max(1, b.Dx()*maxSide/side), max(1, b.Dy()*maxSide/side)))
+		draw.ApproxBiLinear.Scale(dst, dst.Bounds(), img, b, draw.Src, nil)
+		img = dst
+	}
+	var thumbnail bytes.Buffer
+	encoder := png.Encoder{CompressionLevel: png.BestSpeed}
+	if err := encoder.Encode(&thumbnail, img); err != nil {
+		return "", err
+	}
+	return "data:image/png;base64," + base64.StdEncoding.EncodeToString(thumbnail.Bytes()), nil
 }

@@ -130,16 +130,14 @@
   const reason = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
   async function ensureDownloadPreview(item: DownloadItem) {
-    if (item.state !== "done" || item.id in downloadPreviews) return;
-    if (fileKind(item.name).tone !== "image") {
-      downloadPreviews = { ...downloadPreviews, [item.id]: "" };
-      return;
-    }
+    if (item.state !== "done" || item.id in downloadPreviews || fileKind(item.name).tone !== "image") return;
+    // Reserve the entry before the IPC call so simultaneous progress updates
+    // don't decode the same image more than once.
+    downloadPreviews[item.id] = "";
     try {
-      const url = await Workspace.downloadPreview(item.id);
-      downloadPreviews = { ...downloadPreviews, [item.id]: url };
+      downloadPreviews[item.id] = await Workspace.downloadPreview(item.id);
     } catch {
-      downloadPreviews = { ...downloadPreviews, [item.id]: "" };
+      // The file-type tile remains available when the image can't be read.
     }
   }
 
@@ -513,6 +511,7 @@
     const report = () => {
       if (!modalActive) {
         hiddenFor = "";
+        backdrop = "";
         apply(false);
         return;
       }

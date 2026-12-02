@@ -1,7 +1,9 @@
 package workspace
 
 import (
+	"encoding/base64"
 	"image"
+	"image/color"
 	"image/png"
 	"os"
 	"path/filepath"
@@ -66,7 +68,13 @@ func TestDownloadPromptAndPreview(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := png.Encode(f, image.NewNRGBA(image.Rect(0, 0, 4, 4))); err != nil {
+	img := image.NewNRGBA(image.Rect(0, 0, 800, 450))
+	var seed uint32 = 1
+	for i := 0; i < len(img.Pix); i += 4 {
+		seed = 1664525*seed + 1013904223
+		img.Pix[i], img.Pix[i+1], img.Pix[i+2], img.Pix[i+3] = byte(seed>>24), byte(seed>>16), byte(seed>>8), 255
+	}
+	if err := png.Encode(f, img); err != nil {
 		f.Close()
 		t.Fatal(err)
 	}
@@ -98,11 +106,43 @@ func TestDownloadPromptAndPreview(t *testing.T) {
 	}, dir)
 
 	preview, err := w.DownloadPreview("img1")
-	if err != nil || !strings.HasPrefix(preview, "data:image/png;base64,") {
-		t.Fatalf("preview gambar tidak sesuai: %q %v", preview, err)
+	const prefix = "data:image/png;base64,"
+	encoded, ok := strings.CutPrefix(preview, prefix)
+	if err != nil || !ok {
+		t.Fatalf("preview gambar tidak sesuai: %v", err)
 	}
+	cfg, err := png.DecodeConfig(base64.NewDecoder(base64.StdEncoding, strings.NewReader(encoded)))
+	if err != nil || cfg.Width != 192 || cfg.Height != 108 {
+		t.Fatalf("ukuran thumbnail = %dx%d, ingin 192x108: %v", cfg.Width, cfg.Height, err)
+	}
+	info, err := os.Stat(imgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	originalBytes := len(prefix) + base64.StdEncoding.EncodedLen(int(info.Size()))
+	if len(preview) >= originalBytes/4 {
+		t.Fatalf("thumbnail %d bytes masih terlalu besar dibanding data URL asli %d bytes", len(preview), originalBytes)
+	}
+	t.Logf("data URL gambar asli: %d bytes; thumbnail: %d bytes", originalBytes, len(preview))
 	nonImgPreview, err := w.DownloadPreview("txt1")
 	if err != nil || nonImgPreview != "" {
 		t.Fatalf("berkas non-gambar seharusnya tidak menghasilkan data URL: %q %v", nonImgPreview, err)
+	}
+
+	largePath := filepath.Join(dir, "oversized.png")
+	large, err := os.Create(largePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = png.Encode(large, image.NewPaletted(image.Rect(0, 0, 4001, 4000), color.Palette{color.Black, color.White}))
+	closeErr := large.Close()
+	if err != nil || closeErr != nil {
+		t.Fatalf("writing oversized preview fixture: %v, close: %v", err, closeErr)
+	}
+	w.mergeDownload("a", profile.DownloadItem{
+		ID: "large", Name: "oversized.png", Path: largePath, State: DownloadDone,
+	}, dir)
+	if preview, err := w.DownloadPreview("large"); err != nil || preview != "" {
+		t.Fatalf("oversized image generated a preview (%d bytes), err=%v", len(preview), err)
 	}
 }

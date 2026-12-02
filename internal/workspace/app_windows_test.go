@@ -2,8 +2,10 @@ package workspace
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"fmt"
 	"io"
 	"os"
@@ -11,6 +13,7 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+	"whatsappgui-new/internal/profile"
 	"whatsappgui-new/internal/win32"
 
 	"github.com/egoist/mygo"
@@ -21,6 +24,13 @@ import (
 func TestMain(m *testing.M) {
 	if root := os.Getenv("WHATSAPP_INSTANCE_TEST_ROOT"); root != "" {
 		if err := runInstanceSmoke(root); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		os.Exit(0)
+	}
+	if root := os.Getenv("WHATSAPP_PROMOTE_TEST_ROOT"); root != "" {
+		if err := runPromotionSmoke(root); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
@@ -173,5 +183,108 @@ func TestWorkspaceSingleInstance(t *testing.T) {
 	}
 	if err := first.Wait(); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func runPromotionSmoke(root string) error {
+	worker := len(os.Args) == 3 && os.Args[1] == "--profile"
+	data := filepath.Join(root, "workspace")
+	if worker {
+		data = filepath.Join(root, "worker")
+	}
+	mygo.App.SetPath(mygo.PathUserData, data)
+	if err := os.Setenv("WEBVIEW2_USER_DATA_FOLDER", filepath.Join(data, "WebView2")); err != nil {
+		return err
+	}
+	opts := mygo.WindowOptions{Hidden: true}
+	if worker {
+		// As in a real profile, wait until the workspace assigned the job.
+		input := bufio.NewReader(os.Stdin)
+		if _, err := input.ReadBytes('\n'); err != nil {
+			return err
+		}
+		var failure error
+		mygo.App.WhenReady(func() {
+			win := mygo.NewWindow(opts)
+			failure = json.NewEncoder(os.Stdout).Encode(profile.Message{Kind: "ready", HWND: win.NativeHandle()})
+			go func() {
+				_, _ = io.Copy(io.Discard, input)
+				mygo.App.Quit()
+			}()
+		})
+		if err := mygo.App.Run(); err != nil {
+			return err
+		}
+		return failure
+	}
+	// Keep the browser inside the test's job before any native window opens.
+	var start [1]byte
+	if _, err := io.ReadFull(os.Stdin, start[:]); err != nil {
+		return err
+	}
+
+	first, next := newTab("Aktif"), newTab("Belum dibuka")
+	w := &Workspace{
+		data: State{Tabs: []Tab{first, next}, ActiveID: first.ID},
+		file: filepath.Join(root, "tabs.json"), tray: newTrayState(""),
+		processes: make(map[string]*profileProcess),
+	}
+	var failure error
+	mygo.App.WhenReady(func() {
+		w.window = mygo.NewWindow(opts)
+		go func() {
+			defer mygo.App.Quit()
+			defer w.close()
+			state, err := w.Remove(first.ID)
+			if err != nil || state.ActiveID != next.ID || w.processes[next.ID] == nil {
+				failure = fmt.Errorf("removing the active profile did not start its replacement: state=%+v, err=%v", state, err)
+			}
+		}()
+	})
+	if err := mygo.App.Run(); err != nil {
+		return err
+	}
+	return failure
+}
+
+func TestWorkspaceStartsUnopenedReplacementWhenRemovingActive(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 40*time.Second)
+	defer cancel()
+	root := t.TempDir()
+	cmd := exec.CommandContext(ctx, os.Args[0])
+	cmd.Env = append(os.Environ(), "WHATSAPP_PROMOTE_TEST_ROOT="+root,
+		"LOCALAPPDATA="+root, "APPDATA="+root)
+	input, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer input.Close()
+	var out bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &out
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if cmd.ProcessState == nil {
+			cmd.Process.Kill()
+			cmd.Wait()
+		}
+	}()
+	job, err := win32.ContainProcess(cmd.Process.Pid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := job.Close(); err != nil {
+			t.Error(err)
+		}
+	}()
+	_, err = input.Write([]byte{1})
+	input.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Wait(); err != nil {
+		t.Fatalf("workspace promotion: %v\n%s", err, out.String())
 	}
 }

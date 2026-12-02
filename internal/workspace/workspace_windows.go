@@ -55,12 +55,16 @@ var WorkspaceChanged = mygo.NewEvent[State]("workspaceChanged")
 var WorkerError = mygo.NewEvent[string]("workerError")
 
 type profileProcess struct {
-	cmd      *exec.Cmd
-	input    io.WriteCloser
-	hwnd     uintptr
-	done     chan struct{}
-	stopping atomic.Bool
-	job      *win32.ProcessJob
+	cmd       *exec.Cmd
+	input     io.WriteCloser
+	hwnd      uintptr
+	done      chan struct{}
+	loaded    chan struct{}
+	ready     chan struct{}
+	readyHWND uintptr // published by closing ready; hwnd is set only after attaching
+	deadline  time.Time
+	stopping  atomic.Bool
+	job       *win32.ProcessJob
 	// One writer at a time: the encoder is not safe for concurrent use, and
 	// bound methods, the UI and media requests all write to the pipe.
 	writeMu sync.Mutex
@@ -88,14 +92,15 @@ func (p *profileProcess) replyTo(id string) (chan profile.Message, bool) {
 }
 
 type Workspace struct {
-	mu            sync.Mutex
-	data          State
-	file          string
-	theme         string
-	window        *mygo.Window
-	processes     map[string]*profileProcess
-	bounds        Bounds
-	closing       atomic.Bool
+	mu               sync.Mutex
+	data             State
+	file             string
+	theme            string
+	window           *mygo.Window
+	processes        map[string]*profileProcess
+	bounds           Bounds
+	closing          atomic.Bool
+	queuedBackground bool
 	tray             *trayState
 	notifications    sync.Map
 	notifyMu         sync.Mutex
@@ -103,6 +108,7 @@ type Workspace struct {
 	notifyRetryDelay time.Duration
 	showNotify       func(mygo.NotificationOptions, func()) (*mygo.Notification, error)
 	deletedIDs       []string
+	previewMu        sync.Mutex
 	// dlMu guards the downloads of every profile, which the profile readers
 	// update without waiting for mu.
 	dlMu            sync.Mutex
@@ -278,13 +284,60 @@ func (w *Workspace) index(id string) int {
 func (w *Workspace) State() (State, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	for _, tab := range w.data.Tabs {
-		if err := w.start(tab.ID); err != nil {
-			return w.snapshot(), err
+	state := w.snapshot()
+	var err error
+	if state.ActiveID != "" {
+		err = w.start(state.ActiveID)
+		w.place()
+	}
+	if len(state.Tabs) > 1 && !w.queuedBackground {
+		w.queuedBackground = true
+		go w.startBackgroundProfiles(state, w.processes[state.ActiveID])
+	}
+	return state, err
+}
+
+func (w *Workspace) startBackgroundProfiles(initial State, active *profileProcess) {
+	if active != nil {
+		// Don't start more browsers while the active page is loading. A
+		// slow page must not hold the other accounts' notifications forever.
+		select {
+		case <-active.loaded:
+		case <-active.done:
+		case <-time.After(15 * time.Second):
 		}
 	}
-	w.place()
-	return w.snapshot(), nil
+	for _, tab := range initial.Tabs {
+		if tab.ID == initial.ActiveID {
+			continue
+		}
+		w.mu.Lock()
+		if w.closing.Load() {
+			w.mu.Unlock()
+			return
+		}
+		if w.index(tab.ID) < 0 {
+			w.mu.Unlock()
+			continue
+		}
+		p, err := w.beginProfile(tab.ID)
+		wait := err == nil && p.hwnd == 0
+		w.mu.Unlock()
+		if wait {
+			hwnd, readyErr := p.waitReady()
+			w.mu.Lock()
+			if w.processes[tab.ID] == p && !w.closing.Load() {
+				err = w.finishProfile(tab.ID, p, hwnd, readyErr)
+				if err == nil && w.data.ActiveID == tab.ID {
+					w.place()
+				}
+			}
+			w.mu.Unlock()
+		}
+		if err != nil && w.window != nil && !w.closing.Load() {
+			WorkerError.Emit(w.window, fmt.Sprintf("Profil %q gagal dimulai: %v", tab.Name, err))
+		}
+	}
 }
 
 // OpenExternalURL opens an http/https link in the user's default browser.
@@ -407,9 +460,10 @@ func (w *Workspace) Remove(id string) (State, error) {
 		return State{}, errors.New("tab tidak ditemukan")
 	}
 	state := w.snapshot()
+	wasActive := state.ActiveID == id
 	removed := state.Tabs[i].Unread
 	state.Tabs = append(state.Tabs[:i:i], state.Tabs[i+1:]...)
-	if state.ActiveID == id {
+	if wasActive {
 		state.ActiveID = ""
 		if len(state.Tabs) > 0 {
 			state.ActiveID = state.Tabs[min(i, len(state.Tabs)-1)].ID
@@ -433,6 +487,11 @@ func (w *Workspace) Remove(id string) (State, error) {
 		}
 		return true
 	})
+	if wasActive && state.ActiveID != "" && w.window != nil {
+		if err := w.start(state.ActiveID); err != nil {
+			WorkerError.Emit(w.window, fmt.Sprintf("Tab dihapus; profil pengganti gagal dimulai: %v", err))
+		}
+	}
 	w.place()
 	if err := w.cleanupDeleted(); err != nil && w.window != nil {
 		WorkerError.Emit(w.window, "Tab dihapus; pembersihan data tertunda dan akan dicoba saat aplikasi dibuka: "+err.Error())
@@ -631,20 +690,30 @@ func (w *Workspace) request(p *profileProcess, cmd profile.Command) (profile.Mes
 func profileName(id string) string { return mygo.App.Name() + "-profile-" + id }
 
 func (w *Workspace) start(id string) error {
+	p, err := w.beginProfile(id)
+	if err != nil || p.hwnd != 0 {
+		return err
+	}
+	hwnd, err := p.waitReady()
+	return w.finishProfile(id, p, hwnd, err)
+}
+
+// beginProfile reserves the worker under w.mu before anyone waits for its HWND.
+func (w *Workspace) beginProfile(id string) (*profileProcess, error) {
 	if w.closing.Load() {
-		return errors.New("aplikasi sedang ditutup")
+		return nil, errors.New("aplikasi sedang ditutup")
 	}
 	if p := w.processes[id]; p != nil {
 		select {
 		case <-p.done:
 			w.stop(id)
 		default:
-			return nil
+			return p, nil
 		}
 	}
 	exe, err := os.Executable()
 	if err != nil {
-		return err
+		return nil, err
 	}
 	cmd := exec.Command(exe, "--profile", profileName(id))
 	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
@@ -659,25 +728,29 @@ func (w *Workspace) start(id string) error {
 	)
 	input, err := cmd.StdinPipe()
 	if err != nil {
-		return err
+		return nil, err
 	}
 	out, err := cmd.StdoutPipe()
 	if err != nil {
 		input.Close()
-		return err
+		return nil, err
 	}
 	if err := cmd.Start(); err != nil {
 		input.Close()
-		return err
+		out.Close()
+		return nil, err
 	}
-	p := &profileProcess{cmd: cmd, input: input, done: make(chan struct{})}
+	p := &profileProcess{
+		cmd: cmd, input: input, done: make(chan struct{}), loaded: make(chan struct{}),
+		ready: make(chan struct{}), deadline: time.Now().Add(30 * time.Second),
+	}
 	job, err := win32.ContainProcess(cmd.Process.Pid)
 	if err != nil {
 		input.Close()
 		cmd.Process.Kill()
 		cmd.Wait()
 		out.Close()
-		return fmt.Errorf("mengisolasi proses profil: %w", err)
+		return nil, fmt.Errorf("mengisolasi proses profil: %w", err)
 	}
 	p.job = job
 	payloads, _ := w.activeUserscriptPayloads()
@@ -691,9 +764,9 @@ func (w *Workspace) start(id string) error {
 		input.Close()
 		cmd.Wait()
 		out.Close()
-		return err
+		return nil, err
 	}
-	ready := make(chan uintptr, 1)
+	w.processes[id] = p
 	go func() {
 		scanner := bufio.NewScanner(out)
 		// Dialog backdrops and photo notifications exceed the default 64 KiB
@@ -707,9 +780,13 @@ func (w *Workspace) start(id string) error {
 			switch msg.Kind {
 			case "ready":
 				select {
-				case ready <- msg.HWND:
+				case <-p.ready:
 				default:
+					p.readyHWND = msg.HWND
+					close(p.ready)
 				}
+			case "loaded":
+				close(p.loaded)
 			case "notify":
 				go func(m profile.Message) {
 					if err := w.notify(id, m); err != nil {
@@ -784,31 +861,42 @@ func (w *Workspace) start(id string) error {
 			}
 		}
 	}()
+	return p, nil
+}
+
+func (p *profileProcess) waitReady() (uintptr, error) {
+	timer := time.NewTimer(time.Until(p.deadline))
+	defer timer.Stop()
 	select {
-	case hwnd := <-ready:
-		p.hwnd = hwnd
-		var attachErr error
-		mygo.RunOnMain(func() { attachErr = win32.Attach(hwnd, w.window.NativeHandle()) })
-		if attachErr != nil {
-			input.Close()
-			cmd.Process.Kill()
-			job.Close()
-			<-p.done
-			return attachErr
-		}
-		w.processes[id] = p
-		return nil
+	case <-p.ready:
+		return p.readyHWND, nil
 	case <-p.done:
-		input.Close()
-		job.Close()
-		return errors.New("proses profil gagal dimulai")
-	case <-time.After(30 * time.Second):
-		input.Close()
-		cmd.Process.Kill()
-		job.Close()
-		<-p.done
-		return errors.New("waktu memulai profil habis")
+		return 0, errors.New("proses profil gagal dimulai")
+	case <-timer.C:
+		return 0, errors.New("waktu memulai profil habis")
 	}
+}
+
+// finishProfile attaches the worker once. The caller holds w.mu and still
+// owns this entry; a foreground action may have attached it first.
+func (w *Workspace) finishProfile(id string, p *profileProcess, hwnd uintptr, err error) error {
+	if p.hwnd != 0 {
+		return nil
+	}
+	if err == nil {
+		mygo.RunOnMain(func() { err = win32.Attach(hwnd, w.window.NativeHandle()) })
+	}
+	if err == nil {
+		p.hwnd = hwnd
+		return nil
+	}
+	p.stopping.Store(true)
+	delete(w.processes, id)
+	p.input.Close()
+	p.cmd.Process.Kill()
+	p.job.Close()
+	<-p.done
+	return err
 }
 
 func (w *Workspace) send(p *profileProcess, action string) error {
@@ -854,6 +942,9 @@ func (w *Workspace) place() {
 		b := w.bounds
 		pixel := func(n float64) int { return int(math.Round(n * b.Scale)) }
 		for id, p := range w.processes {
+			if p.hwnd == 0 {
+				continue
+			}
 			win32.Place(p.hwnd, pixel(b.X), pixel(b.Y), pixel(b.Width), pixel(b.Height), id == w.data.ActiveID)
 		}
 	})

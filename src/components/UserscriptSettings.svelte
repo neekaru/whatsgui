@@ -3,7 +3,6 @@
   import { Switch } from "bits-ui";
   import { Check, CodeXml, FolderOpen, Pencil, Plus, RefreshCw, RotateCw, Trash, Upload } from "@lucide/svelte";
   import { Workspace, events, type Userscript } from "../lib/mygo";
-  import UserscriptEditor from "./UserscriptEditor.svelte";
 
   interface Props {
     hasActiveProfile: boolean;
@@ -248,11 +247,22 @@
         {/if}
       </div>
 
-      <UserscriptEditor
-        bind:value={editorCode}
-        disabled={busy}
-        onSave={() => void saveEditor()}
-      />
+      {#await import("./UserscriptEditor.svelte")}
+        <div class="monaco-shell">
+          <div class="monaco-loading">
+            <span class="loading-spinner"></span>
+            <span>Memuat editor Monaco…</span>
+          </div>
+        </div>
+      {:then { default: UserscriptEditor }}
+        <UserscriptEditor
+          bind:value={editorCode}
+          disabled={busy}
+          onSave={() => void saveEditor()}
+        />
+      {:catch e}
+        <div class="status-badge error" role="alert">Gagal memuat editor: {reason(e)}</div>
+      {/await}
 
       <div class="settings-editor-footer">
         <span class="prop-hint">Mendukung header <code>// ==UserScript==</code> (<code>@name</code>, <code>@version</code>, <code>@match</code>).</span>

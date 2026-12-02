@@ -154,7 +154,9 @@ func (w *worker) open(cancel context.CancelFunc) {
 		go w.applyUserscripts(RunAtDocumentEnd)
 	})
 	w.page.OnDidFinishLoad(func() {
-		w.mainReady.Store(true)
+		if !w.mainReady.Swap(true) {
+			w.reply(Message{Kind: "loaded"})
+		}
 		pruneLegacySkeleton(w.name)
 		go w.applyTheme()
 		go w.applyUserscripts("")

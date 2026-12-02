@@ -92,7 +92,11 @@ func (w *Workspace) showWindow() {
 	w.window.Show()
 	w.window.Restore()
 	w.window.Focus()
-	w.place()
+	go func() {
+		w.mu.Lock()
+		defer w.mu.Unlock()
+		w.place()
+	}()
 }
 
 // hideWindow keeps the app and its counts running without a window.

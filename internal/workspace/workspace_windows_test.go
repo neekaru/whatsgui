@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/egoist/mygo"
@@ -118,6 +119,76 @@ func TestTabPersistenceAndValidation(t *testing.T) {
 	if _, err := openWorkspace(); err == nil {
 		t.Fatal("konfigurasi rusak ditimpa diam-diam")
 	}
+}
+
+func TestBackgroundProfilesWaitForActivePage(t *testing.T) {
+	for _, outcome := range []string{"loaded", "worker exited", "timed out"} {
+		t.Run(outcome, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				// A tab removed during startup must not be recreated.
+				initial := State{ActiveID: "active", Tabs: []Tab{{ID: "active"}, {ID: "removed"}}}
+				w := &Workspace{data: State{ActiveID: "active", Tabs: initial.Tabs[:1]}}
+				active := &profileProcess{loaded: make(chan struct{}), done: make(chan struct{})}
+				finished := make(chan struct{})
+				go func() {
+					w.startBackgroundProfiles(initial, active)
+					close(finished)
+				}()
+				synctest.Wait()
+				select {
+				case <-finished:
+					t.Fatal("background startup did not wait for the active tab")
+				default:
+				}
+				switch outcome {
+				case "loaded":
+					close(active.loaded)
+				case "worker exited":
+					close(active.done)
+				case "timed out":
+					time.Sleep(15 * time.Second)
+				}
+				select {
+				case <-finished:
+				case <-time.After(time.Second):
+					t.Fatal("background startup did not proceed")
+				}
+			})
+		})
+	}
+}
+
+func TestBackgroundProfileDoesNotBlockWorkspace(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		initial := State{ActiveID: "active", Tabs: []Tab{{ID: "active"}, {ID: "slow"}}}
+		slow := &profileProcess{
+			ready: make(chan struct{}), done: make(chan struct{}),
+			deadline: time.Now().Add(30 * time.Second),
+		}
+		w := &Workspace{data: initial, processes: map[string]*profileProcess{"slow": slow}}
+		finished := make(chan struct{})
+		go func() {
+			w.startBackgroundProfiles(initial, nil)
+			close(finished)
+		}()
+		synctest.Wait()
+		select {
+		case <-finished:
+			t.Fatal("background startup did not wait for the worker window")
+		default:
+		}
+		if !w.mu.TryLock() {
+			t.Fatal("waiting for a background window blocked workspace actions")
+		}
+		delete(w.processes, "slow")
+		w.mu.Unlock()
+		close(slow.done)
+		select {
+		case <-finished:
+		case <-time.After(time.Second):
+			t.Fatal("removed worker still holds up background startup")
+		}
+	})
 }
 
 func TestWorkspaceCloseDrainsProfilesTogether(t *testing.T) {
