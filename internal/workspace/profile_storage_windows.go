@@ -119,6 +119,15 @@ func migrateProfileSettings(oldRoot, newRoot string) error {
 		return err
 	}
 	for _, entry := range entries {
+		// MyGo's crash log is per-run state that the worker recreates, so an old
+		// one always collides with the new root's and is never worth keeping.
+		// Failing the launch over it would lock the app out for good.
+		if entry.Name() == logsDirName {
+			if err := os.RemoveAll(filepath.Join(oldRoot, entry.Name())); err != nil {
+				return err
+			}
+			continue
+		}
 		target := filepath.Join(newRoot, entry.Name())
 		if _, err := os.Lstat(target); err == nil {
 			return fmt.Errorf("data profil sudah ada di %s dan %s", filepath.Join(oldRoot, entry.Name()), target)
@@ -132,6 +141,9 @@ func migrateProfileSettings(oldRoot, newRoot string) error {
 		}
 	}
 	for _, entry := range entries {
+		if entry.Name() == logsDirName {
+			continue
+		}
 		if err := os.Rename(filepath.Join(oldRoot, entry.Name()), filepath.Join(newRoot, entry.Name())); err != nil {
 			return fmt.Errorf("memindahkan pengaturan profil %s: %w", entry.Name(), err)
 		}
@@ -166,6 +178,7 @@ func dirHasData(root string) (bool, error) {
 }
 
 const (
+	logsDirName             = "logs"
 	legacyAppBaseName       = "whatsappgui-new"
 	legacyWindowsIdentifier = "com.example.whatsappguinew"
 	newWindowsIdentifier    = "io.github.neekaru.whatsgui"

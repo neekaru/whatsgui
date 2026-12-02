@@ -174,6 +174,32 @@ func TestMigrateProfileSettingsConflictKeepsData(t *testing.T) {
 	}
 }
 
+func TestMigrateProfileSettingsKeepsLogsFromBlocking(t *testing.T) {
+	t.Setenv("LOCALAPPDATA", t.TempDir())
+	t.Setenv("APPDATA", t.TempDir())
+	w := &Workspace{file: filepath.Join(t.TempDir(), "tabs.json")}
+	id := newTab("x").ID
+	old := legacySettingsDirectory(profileName(id))
+	target := w.profileDir(id)
+	for _, root := range []string{old, target} {
+		if err := os.MkdirAll(filepath.Join(root, logsDirName), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(root, logsDirName, "crash.log"), []byte(root), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := w.migrateProfile(id); err != nil {
+		t.Fatalf("crash log lama memblokir startup: %v", err)
+	}
+	if _, err := os.Stat(old); !os.IsNotExist(err) {
+		t.Fatalf("direktori pengaturan lama masih tersisa: %v", err)
+	}
+	if got, err := os.ReadFile(filepath.Join(target, logsDirName, "crash.log")); err != nil || string(got) != target {
+		t.Fatalf("crash log baru berubah: %q, %v", got, err)
+	}
+}
+
 func TestLegacyAppNameResolution(t *testing.T) {
 	cases := map[string]string{
 		"WhatsGUI":            "whatsappgui-new",

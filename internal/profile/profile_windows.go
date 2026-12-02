@@ -98,6 +98,10 @@ func Run(name string) error {
 		return fmt.Errorf("membuat direktori profil: %w", err)
 	}
 	mygo.App.SetPath(mygo.PathUserData, root)
+	// MyGo writes its crash log below the app name in roaming AppData, and the
+	// name here is the worker's. Keep it in the data root: a stray
+	// AppData\<profile name> would collide with the workspace's migration.
+	mygo.App.SetPath(mygo.PathLogs, filepath.Join(root, "logs"))
 	if err := os.Setenv("WEBVIEW2_USER_DATA_FOLDER", filepath.Join(root, "WebView2")); err != nil {
 		return fmt.Errorf("mengatur direktori WebView2: %w", err)
 	}
