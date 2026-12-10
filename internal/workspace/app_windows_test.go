@@ -225,7 +225,7 @@ func runPromotionSmoke(root string) error {
 
 	first, next := newTab("Aktif"), newTab("Belum dibuka")
 	w := &Workspace{
-		data: State{Tabs: []Tab{first, next}, ActiveID: first.ID},
+		data: State{Tabs: []Tab{next, first}, ActiveID: first.ID},
 		file: filepath.Join(root, "tabs.json"), tray: newTrayState(""),
 		processes: make(map[string]*profileProcess),
 	}
@@ -235,8 +235,20 @@ func runPromotionSmoke(root string) error {
 		go func() {
 			defer mygo.App.Quit()
 			defer w.close()
-			state, err := w.Remove(first.ID)
-			if err != nil || state.ActiveID != next.ID || w.processes[next.ID] == nil {
+			state, err := w.State()
+			w.mu.Lock()
+			active, background := w.processes[first.ID], w.processes[next.ID]
+			w.mu.Unlock()
+			if err != nil || state.ActiveID != first.ID || active == nil || background != nil {
+				failure = fmt.Errorf("startup did not prioritize the selected tab: state=%+v, err=%v, active=%t, background=%t",
+					state, err, active != nil, background != nil)
+				return
+			}
+			state, err = w.Remove(first.ID)
+			w.mu.Lock()
+			replacement := w.processes[next.ID]
+			w.mu.Unlock()
+			if err != nil || state.ActiveID != next.ID || replacement == nil {
 				failure = fmt.Errorf("removing the active profile did not start its replacement: state=%+v, err=%v", state, err)
 			}
 		}()

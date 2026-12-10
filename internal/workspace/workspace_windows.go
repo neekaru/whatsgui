@@ -55,16 +55,17 @@ var WorkspaceChanged = mygo.NewEvent[State]("workspaceChanged")
 var WorkerError = mygo.NewEvent[string]("workerError")
 
 type profileProcess struct {
-	cmd       *exec.Cmd
-	input     io.WriteCloser
-	hwnd      uintptr
-	done      chan struct{}
-	loaded    chan struct{}
-	ready     chan struct{}
-	readyHWND uintptr // published by closing ready; hwnd is set only after attaching
-	deadline  time.Time
-	stopping  atomic.Bool
-	job       *win32.ProcessJob
+	cmd             *exec.Cmd
+	input           io.WriteCloser
+	hwnd            uintptr
+	done            chan struct{}
+	chatReady       chan struct{}
+	ready           chan struct{}
+	readyHWND       uintptr // published by closing ready; hwnd is set only after attaching
+	deadline        time.Time
+	foregroundUntil time.Time // guarded by Workspace.mu, like hwnd
+	stopping        atomic.Bool
+	job             *win32.ProcessJob
 	// One writer at a time: the encoder is not safe for concurrent use, and
 	// bound methods, the UI and media requests all write to the pipe.
 	writeMu sync.Mutex
@@ -100,7 +101,7 @@ type Workspace struct {
 	processes        map[string]*profileProcess
 	bounds           Bounds
 	closing          atomic.Bool
-	queuedBackground bool
+	selectionWake    chan struct{} // non-nil once background startup has been queued
 	tray             *trayState
 	notifications    sync.Map
 	notifyMu         sync.Mutex
@@ -290,33 +291,70 @@ func (w *Workspace) State() (State, error) {
 		err = w.start(state.ActiveID)
 		w.place()
 	}
-	if len(state.Tabs) > 1 && !w.queuedBackground {
-		w.queuedBackground = true
-		go w.startBackgroundProfiles(state, w.processes[state.ActiveID])
+	if len(state.Tabs) > 1 && w.selectionWake == nil {
+		w.selectionWake = make(chan struct{}, 1)
+		go w.startBackgroundProfiles(state)
 	}
 	return state, err
 }
 
-func (w *Workspace) startBackgroundProfiles(initial State, active *profileProcess) {
-	if active != nil {
-		// Don't start more browsers while the active page is loading. A
-		// slow page must not hold the other accounts' notifications forever.
-		select {
-		case <-active.loaded:
-		case <-active.done:
-		case <-time.After(15 * time.Second):
-		}
+// setSelection updates the selected tab and wakes background startup, if any.
+// The caller holds w.mu.
+func (w *Workspace) setSelection(state State) {
+	w.data = state
+	select {
+	case w.selectionWake <- struct{}{}:
+	default:
 	}
+}
+
+// waitForForeground releases w.mu only while waiting and rechecks the current
+// selection under the lock before permitting another worker to start.
+func (w *Workspace) waitForForeground() {
+	for !w.closing.Load() {
+		active := w.processes[w.data.ActiveID]
+		if active == nil {
+			return
+		}
+		// Give the chat list a head start, but don't hold notifications from
+		// other accounts indefinitely if this tab is signed out or slow.
+		remaining := time.Until(active.foregroundUntil)
+		if remaining <= 0 {
+			return
+		}
+		select {
+		case <-active.chatReady:
+			return
+		case <-active.done:
+			return
+		default:
+		}
+		wake := w.selectionWake
+		w.mu.Unlock()
+		timer := time.NewTimer(remaining)
+		select {
+		case <-active.chatReady:
+		case <-active.done:
+		case <-wake:
+		case <-timer.C:
+		}
+		timer.Stop()
+		w.mu.Lock()
+	}
+}
+
+func (w *Workspace) startBackgroundProfiles(initial State) {
 	for _, tab := range initial.Tabs {
 		if tab.ID == initial.ActiveID {
 			continue
 		}
 		w.mu.Lock()
+		w.waitForForeground()
 		if w.closing.Load() {
 			w.mu.Unlock()
 			return
 		}
-		if w.index(tab.ID) < 0 {
+		if tab.ID == w.data.ActiveID || w.index(tab.ID) < 0 {
 			w.mu.Unlock()
 			continue
 		}
@@ -387,7 +425,7 @@ func (w *Workspace) Create(name string) (State, error) {
 		w.stop(tab.ID)
 		return State{}, err
 	}
-	w.data = state
+	w.setSelection(state)
 	w.place()
 	return w.snapshot(), nil
 }
@@ -447,7 +485,7 @@ func (w *Workspace) Activate(id string) (State, error) {
 	if err := w.save(state); err != nil {
 		return State{}, err
 	}
-	w.data = state
+	w.setSelection(state)
 	w.place()
 	return w.snapshot(), nil
 }
@@ -477,7 +515,7 @@ func (w *Workspace) Remove(id string) (State, error) {
 		w.deletedIDs = previous
 		return State{}, err
 	}
-	w.data = state
+	w.setSelection(state)
 	w.addUnread(-removed)
 	w.stop(id)
 	w.notifications.Range(func(key, value any) bool {
@@ -741,7 +779,7 @@ func (w *Workspace) beginProfile(id string) (*profileProcess, error) {
 		return nil, err
 	}
 	p := &profileProcess{
-		cmd: cmd, input: input, done: make(chan struct{}), loaded: make(chan struct{}),
+		cmd: cmd, input: input, done: make(chan struct{}), chatReady: make(chan struct{}),
 		ready: make(chan struct{}), deadline: time.Now().Add(30 * time.Second),
 	}
 	job, err := win32.ContainProcess(cmd.Process.Pid)
@@ -785,8 +823,6 @@ func (w *Workspace) beginProfile(id string) (*profileProcess, error) {
 					p.readyHWND = msg.HWND
 					close(p.ready)
 				}
-			case "loaded":
-				close(p.loaded)
 			case "notify":
 				go func(m profile.Message) {
 					if err := w.notify(id, m); err != nil {
@@ -796,6 +832,13 @@ func (w *Workspace) beginProfile(id string) (*profileProcess, error) {
 					}
 				}(msg)
 			case "unread":
+				// The preload only reports unread counts once the chat list exists.
+				// WebView navigation completion alone doesn't mean WhatsApp is usable.
+				select {
+				case <-p.chatReady:
+				default:
+					close(p.chatReady)
+				}
 				w.setUnread(id, msg.Count)
 			case "error":
 				WorkerError.Emit(w.window, msg.Body)
@@ -888,6 +931,7 @@ func (w *Workspace) finishProfile(id string, p *profileProcess, hwnd uintptr, er
 	}
 	if err == nil {
 		p.hwnd = hwnd
+		p.foregroundUntil = time.Now().Add(15 * time.Second)
 		return nil
 	}
 	p.stopping.Store(true)

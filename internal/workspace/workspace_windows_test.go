@@ -122,16 +122,27 @@ func TestTabPersistenceAndValidation(t *testing.T) {
 }
 
 func TestBackgroundProfilesWaitForActivePage(t *testing.T) {
-	for _, outcome := range []string{"loaded", "worker exited", "timed out"} {
+	for _, outcome := range []string{"chat list ready", "worker exited", "timed out", "selection changed"} {
 		t.Run(outcome, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				// A tab removed during startup must not be recreated.
-				initial := State{ActiveID: "active", Tabs: []Tab{{ID: "active"}, {ID: "removed"}}}
-				w := &Workspace{data: State{ActiveID: "active", Tabs: initial.Tabs[:1]}}
-				active := &profileProcess{loaded: make(chan struct{}), done: make(chan struct{})}
+				initial := State{ActiveID: "active", Tabs: []Tab{{ID: "active"}, {ID: "next"}, {ID: "removed"}}}
+				active := &profileProcess{
+					chatReady: make(chan struct{}), done: make(chan struct{}),
+					foregroundUntil: time.Now().Add(15 * time.Second),
+				}
+				next := &profileProcess{
+					hwnd: 1, chatReady: make(chan struct{}), done: make(chan struct{}),
+					foregroundUntil: time.Now().Add(15 * time.Second),
+				}
+				w := &Workspace{
+					data:          State{ActiveID: "active", Tabs: initial.Tabs[:2]},
+					processes:     map[string]*profileProcess{"active": active, "next": next},
+					selectionWake: make(chan struct{}, 1),
+				}
 				finished := make(chan struct{})
 				go func() {
-					w.startBackgroundProfiles(initial, active)
+					w.startBackgroundProfiles(initial)
 					close(finished)
 				}()
 				synctest.Wait()
@@ -141,12 +152,27 @@ func TestBackgroundProfilesWaitForActivePage(t *testing.T) {
 				default:
 				}
 				switch outcome {
-				case "loaded":
-					close(active.loaded)
+				case "chat list ready":
+					close(active.chatReady)
 				case "worker exited":
 					close(active.done)
 				case "timed out":
 					time.Sleep(15 * time.Second)
+				case "selection changed":
+					w.mu.Lock()
+					state := w.snapshot()
+					state.ActiveID = "next"
+					w.setSelection(state)
+					w.mu.Unlock()
+					synctest.Wait()
+					// The queue must stop waiting for the original tab without
+					// getting ahead of the newly selected tab.
+					select {
+					case <-finished:
+						t.Fatal("background startup did not wait for the new selection")
+					default:
+					}
+					close(next.chatReady)
 				}
 				select {
 				case <-finished:
@@ -168,7 +194,7 @@ func TestBackgroundProfileDoesNotBlockWorkspace(t *testing.T) {
 		w := &Workspace{data: initial, processes: map[string]*profileProcess{"slow": slow}}
 		finished := make(chan struct{})
 		go func() {
-			w.startBackgroundProfiles(initial, nil)
+			w.startBackgroundProfiles(initial)
 			close(finished)
 		}()
 		synctest.Wait()
