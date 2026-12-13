@@ -38,6 +38,14 @@ for (const failure of ['load failure', 'timeout']) {
   });
 }
 
+test('Windows shows every message without adding its own chime', async () => {
+  const p = page();
+  const first = new p.window.Notification('A');
+  const second = new p.window.Notification('B');
+  await Promise.all([first.ready, second.ready]);
+  assert.deepEqual(p.calls.map((args) => [args[1], args[4]]), [['A', true], ['B', true]]);
+});
+
 test('closing while the photo loads never shows a ghost notification', async () => {
   const p = page();
   const notification = new p.window.Notification('Contact', { icon: 'blob:https://web.whatsapp.com/photo' });

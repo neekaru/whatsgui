@@ -398,7 +398,8 @@ html.__workspace-blur-fallback #app:hover { filter: none; }`;
       this.ready = notificationImage(this.icon)
         .then((image) => {
           if (notifications.has(this.token)) {
-            return window.mygo.call('ProfileBridge.Notify', this.title, this.body, this.token, this.silent, image);
+            // WhatsApp plays the message sound. A Windows chime would bypass its queue.
+            return window.mygo.call('ProfileBridge.Notify', this.title, this.body, this.token, true, image);
           }
         })
         .then(() => { if (notifications.has(this.token)) this.emit('show'); });
@@ -491,6 +492,7 @@ html.__workspace-blur-fallback #app:hover { filter: none; }`;
   const pendingCustomLoads = new Map();
   const channelAudios = { message: null, call: null };
   const activeCustom = new WeakMap();
+  let messages = { idle: Promise.resolve() };
 
   const defaultConfig = () => ({
     message: { mode: 'default', preset: 'chime', dataUrl: '', customKey: '', volume: 100 },
@@ -663,8 +665,15 @@ html.__workspace-blur-fallback #app:hover { filter: none; }`;
     } catch {}
   }
 
+  function resetMessages() {
+    const previous = messages;
+    messages = { idle: Promise.resolve() };
+    if (previous.audio) originalPause.call(previous.audio);
+    previous.finish?.();
+  }
+
   function stopAllCustomSounds() {
-    stopChannelAudio('message');
+    resetMessages();
     stopChannelAudio('call');
   }
 
@@ -698,7 +707,8 @@ html.__workspace-blur-fallback #app:hover { filter: none; }`;
     for (const kind of ['message', 'call']) {
       if (!next[kind] || typeof next[kind] !== 'object') continue;
       const incoming = next[kind];
-      const prevKey = channelCacheKey(config[kind]);
+      const previous = config[kind];
+      const prevKey = channelCacheKey(previous);
       config[kind] = {
         mode: incoming.mode || 'default',
         preset: incoming.preset || (kind === 'call' ? 'classic' : 'chime'),
@@ -707,6 +717,11 @@ html.__workspace-blur-fallback #app:hover { filter: none; }`;
         volume: incoming.volume ?? 100,
       };
       const nextKey = channelCacheKey(config[kind]);
+      if (kind === 'message' && (previous.mode !== config.message.mode ||
+          previous.preset !== config.message.preset || prevKey !== nextKey)) {
+        resetMessages();
+        channelAudios.message = null;
+      }
       if (prevKey && prevKey !== nextKey && customUrlCache.has(prevKey)) {
         const stillUsed = channelCacheKey(config.message) === prevKey || channelCacheKey(config.call) === prevKey;
         if (!stillUsed) {
@@ -738,46 +753,62 @@ html.__workspace-blur-fallback #app:hover { filter: none; }`;
   const originalPlay = HTMLMediaElement.prototype.play;
   const originalPause = HTMLMediaElement.prototype.pause;
 
-  function playCustomInstance(originalElement, kind, ch, custom, args) {
-    custom.currentTime = 0;
-    custom.loop = kind === 'call';
-    custom.volume = clampVolume(ch.volume);
-    if (kind === 'call') {
-      activeCustom.set(originalElement, custom);
+  async function playSound(element, kind, queue) {
+    const ch = config[kind];
+    if (ch.mode !== 'default') {
+      try {
+        const custom = ensureChannelAudio(kind) || await fetchCustomAudio(kind, ch);
+        if (queue && queue !== messages) return;
+        if (custom) {
+          custom.currentTime = 0;
+          if (queue) queue.audio = custom;
+          else activeCustom.set(element, custom);
+          await originalPlay.call(custom);
+          return;
+        }
+      } catch {
+        // A failed replacement falls back to the original within the same slot.
+        if (!queue) activeCustom.delete(element);
+      }
     }
-    return originalPlay.call(custom).catch(() => {
-      if (kind === 'call') activeCustom.delete(originalElement);
-      return originalPlay.apply(originalElement, args);
+    if (queue && queue !== messages) return;
+    if (queue) queue.audio = element;
+    await originalPlay.call(element);
+  }
+
+  const playbackEndEvents = ['ended', 'pause', 'error', 'abort'];
+
+  function enqueueMessage(element) {
+    const queue = messages;
+    // play() resolves at startup, but the next message must wait for completion.
+    const started = queue.idle.then(() => {
+      if (queue === messages) return playSound(element, 'message', queue);
     });
+    queue.idle = started.then(() => {
+      if (queue !== messages) return;
+      const audio = queue.audio;
+      return new Promise((resolve) => {
+        const finish = () => {
+          for (const event of playbackEndEvents) audio.removeEventListener(event, finish);
+          queue.audio = queue.finish = null;
+          resolve();
+        };
+        queue.finish = finish;
+        for (const event of playbackEndEvents) audio.addEventListener(event, finish);
+      });
+    }, () => { queue.audio = null; });
+    return started;
   }
 
   function playWrapper(...args) {
     try {
       const sound = classify(this);
-      if (sound && sound.kind) {
-        const ch = config[sound.kind];
-        if (ch?.mode === 'mute') {
-          return Promise.resolve();
-        }
-        if (ch && ch.mode !== 'default') {
-          const custom = ensureChannelAudio(sound.kind);
-          if (custom) {
-            return playCustomInstance(this, sound.kind, ch, custom, args);
-          }
-          if (ch.mode === 'custom' && channelCacheKey(ch)) {
-            return fetchCustomAudio(sound.kind, ch)
-              .then((loaded) => {
-                if (loaded && config[sound.kind]?.mode === 'custom' && channelCacheKey(config[sound.kind]) === channelCacheKey(ch)) {
-                  return playCustomInstance(this, sound.kind, config[sound.kind], loaded, args);
-                }
-                return originalPlay.apply(this, args);
-              })
-              .catch(() => originalPlay.apply(this, args));
-          }
-        }
-      } else if (sound && sound.url) {
-        console.debug('[Workspace Sound] unmatched WhatsApp audio:', sound.url);
+      if (sound?.kind) {
+        if (config[sound.kind].mode === 'mute') return Promise.resolve();
+        if (sound.kind === 'message') return enqueueMessage(this);
+        return playSound(this, sound.kind);
       }
+      if (sound?.url) console.debug('[Workspace Sound] unmatched WhatsApp audio:', sound.url);
     } catch {
       // Fall back to WhatsApp's original audio playback.
     }

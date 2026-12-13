@@ -13,8 +13,9 @@ function setup(initialSounds) {
   const revokedUrls = [];
   let seq = 0;
 
-  class HTMLMediaElement {
+  class HTMLMediaElement extends EventTarget {
     constructor() {
+      super();
       this.src = '';
       this.currentSrc = '';
       this.loop = false;
@@ -24,6 +25,7 @@ function setup(initialSounds) {
   }
   HTMLMediaElement.prototype.play = function () {
     playCalls.push(this);
+    if (this.failure) return Promise.reject(this.failure);
     return Promise.resolve();
   };
   HTMLMediaElement.prototype.pause = function () {
@@ -187,12 +189,66 @@ test('fetches custom audio lazily via ProfileBridge when only customKey is suppl
   });
 
   const msg = makeAudio(DEFAULT_MSG);
-  await msg.play();
-  await msg.play();
+  const first = msg.play();
+  const second = msg.play();
+  await first;
+  assert.equal(playCalls.length, 1);
+  playCalls[0].dispatchEvent(new Event('ended'));
+  await second;
 
   assert.deepEqual(bridgeCalls, [['ProfileBridge.NotificationSoundData', 'message']]);
   assert.equal(playCalls.length, 2);
   assert.equal(playCalls[0].volume, 0.75);
   assert.equal(createdBlobs.length, 1);
   assert.equal(await createdBlobs[0].text(), 'msg-audio');
+});
+
+test('messages play FIFO per profile without blocking calls or another profile', async () => {
+  const a = setup();
+  const b = setup();
+  const [first, second, third] = Array.from({ length: 3 }, () => a.makeAudio(DEFAULT_MSG));
+  const ring = a.makeAudio(CALL_RING, { loop: true });
+  const other = b.makeAudio(DEFAULT_MSG);
+  const started = first.play();
+  const next = second.play();
+  const last = third.play();
+  await started;
+  await other.play();
+  await ring.play();
+  assert.deepEqual(a.playCalls, [first, ring]);
+  assert.deepEqual(b.playCalls, [other]);
+
+  first.dispatchEvent(new Event('pause'));
+  first.dispatchEvent(new Event('ended'));
+  await next;
+  assert.deepEqual(a.playCalls, [first, ring, second]);
+  second.dispatchEvent(new Event('error'));
+  await last;
+  assert.deepEqual(a.playCalls, [first, ring, second, third]);
+});
+
+test('rejected playback releases the next message', async () => {
+  const { makeAudio, playCalls } = setup();
+  const failed = makeAudio(DEFAULT_MSG);
+  failed.failure = new Error('playback blocked');
+  const next = makeAudio(DEFAULT_MSG);
+  const rejected = failed.play();
+  const started = next.play();
+  await assert.rejects(rejected, /playback blocked/);
+  await started;
+  assert.deepEqual(playCalls, [failed, next]);
+});
+
+test('muting clears current and queued chimes, even after unmuting', async () => {
+  const { makeAudio, window, playCalls, pauseCalls } = setup({ message: { mode: 'preset' } });
+  const msg = makeAudio(DEFAULT_MSG);
+  await msg.play();
+  const queued = msg.play();
+  window.__workspaceApplyNotificationSounds({ message: { mode: 'mute' } });
+  window.__workspaceApplyNotificationSounds({ message: { mode: 'default' } });
+  await queued;
+  assert.deepEqual(pauseCalls, [playCalls[0]]);
+  assert.equal(playCalls.length, 1);
+  await msg.play();
+  assert.equal(playCalls[1], msg);
 });

@@ -12,7 +12,8 @@ Svelte 5 + Bits UI render the shell.
   messages. Menu: *Buka WhatsApp*, unread total, *Jangan Ganggu* (Do Not
   Disturb, with an optional daily local-time window), *Keluar*.
 - **Notifications** — photo notifications (see below) and custom message/call
-  sounds.
+  sounds. Message sounds play one at a time per profile. Pop-ups and incoming
+  calls don't wait for the queue.
 - **Volume** — per-source playback volume (0–100%, 0 mutes) inside WhatsApp;
   currently the sound stickers. A new volume is one default in
   `profile.DefaultVolumes`, one target in the preload `volumes` section, and one
