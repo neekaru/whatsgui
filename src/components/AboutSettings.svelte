@@ -58,6 +58,12 @@
       url: "https://lucide.dev",
     },
     {
+      name: "Vanilla Colorful",
+      pkg: "vanilla-colorful",
+      desc: "Pemilih warna tab dan bilah alat",
+      url: "https://github.com/web-padawan/vanilla-colorful",
+    },
+    {
       name: "Modern Monaco",
       pkg: "modern-monaco · tm-grammars · tm-themes",
       desc: "Editor kode Monaco & syntax highlighting Shiki untuk userscript (MIT)",

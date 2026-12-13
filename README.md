@@ -8,6 +8,9 @@ Svelte 5 + Bits UI render the shell.
 
 - **Profiles** — each profile runs the page in its own WebView2 profile, shown
   as a tab with an unread badge.
+- **Profile colors** — use the palette, color picker or HEX field in
+  *Pengaturan → Tampilan* to color each tab. The toolbar follows the active
+  profile. WhatsApp keeps its own light or dark theme.
 - **Tray** — closing the window hides it to the tray; profiles keep counting
   messages. Menu: *Buka WhatsApp*, unread total, *Jangan Ganggu* (Do Not
   Disturb, with an optional daily local-time window), *Keluar*.

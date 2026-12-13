@@ -14,7 +14,8 @@
     "@lucide/svelte": "^1.84.0",
     "bits-ui": "^2.22.0",
     "modern-monaco": "^0.4.2",
-    "mygo-runtime": "^0.11.1"
+    "mygo-runtime": "^0.11.1",
+    "vanilla-colorful": "^0.7.2"
   },
   "devDependencies": {
     "@sveltejs/vite-plugin-svelte": "^7.3.1",

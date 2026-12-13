@@ -160,6 +160,52 @@
   }
 })();
 
+// --- not_found.js ---
+(() => {
+  if (location.origin !== 'https://web.whatsapp.com' || window !== window.top) return;
+  document.addEventListener('DOMContentLoaded', () => {
+    // Only the document's response counts, never a missing avatar or script.
+    if (performance.getEntriesByType('navigation')[0]?.responseStatus !== 404) return;
+
+    const main = document.createElement('main');
+    const add = (tag, text) => {
+      const node = document.createElement(tag);
+      node.textContent = text;
+      main.append(node);
+      return node;
+    };
+    add('strong', '404');
+    add('h1', 'Halaman tidak ditemukan');
+    add('p', 'Periksa koneksi internet Anda, lalu muat ulang halaman.');
+    add('button', 'Refresh').onclick = () => location.reload();
+
+    const style = document.createElement('style');
+    style.textContent = `
+      :root { --bg: light-dark(#fafafa, #121316); --ink: light-dark(#18181b, #f4f4f5);
+        --muted: light-dark(#52525b, #a1a1aa); --font: "Segoe UI", system-ui, sans-serif; }
+      html, body { overflow-x: clip; }
+      body { margin: 0; background: var(--bg); color: var(--ink); font: 14px var(--font); }
+      main { display: block; max-width: 480px; margin: auto; text-align: center; padding: 24px;
+        box-sizing: border-box; min-height: 100vh; align-content: center; }
+      strong { font-size: clamp(60px, 12vh, 96px); letter-spacing: -.06em; color: var(--muted); }
+      h1 { margin: 0; font-size: 21px; overflow-wrap: break-word; }
+      p { color: var(--muted); margin: 8px 0 20px; }
+      button { cursor: pointer; border: 0; padding: 7px 18px; border-radius: 5px;
+        font: 600 13px var(--font); color: var(--bg); background: var(--ink); }
+      button:hover { opacity: .8; }
+      :focus-visible { outline: 2px solid var(--ink); outline-offset: 3px; }`;
+    document.head.replaceChildren(style);
+    document.title = '404 — Halaman tidak ditemukan';
+    document.documentElement.lang = 'id';
+    document.body.replaceChildren(main);
+    const apply = ({ theme }) => {
+      document.documentElement.style.colorScheme = theme === 'system' ? 'light dark' : theme;
+    };
+    window.__workspaceApplyAppearance = apply;
+    apply(window.__workspaceAppearance);
+  }, { once: true });
+})();
+
 // --- appearance.js ---
 (() => {
   if (location.origin !== 'https://web.whatsapp.com') return;

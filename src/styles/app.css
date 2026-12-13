@@ -225,6 +225,47 @@ body {
   user-select: none;
 }
 
+/* Keep the chosen color on the active tab and toolbar, not the page or dialogs. */
+.widget-tint {
+  --shade: black;
+  --ink: white;
+}
+
+.widget-tint.dark-ink {
+  --shade: white;
+  --ink: black;
+}
+
+.widget-tint .titlebar {
+  background: color-mix(in srgb, var(--widget-color), var(--shade) 23%);
+}
+
+.widget-tint .captions {
+  background: var(--chrome);
+}
+
+.widget-tint :is(.tab-add, .toolbar),
+.tab.widget-tint {
+  --fg: var(--ink);
+  --fg-muted: var(--fg);
+  --panel: var(--widget-color);
+  --bg: color-mix(in srgb, var(--panel), var(--shade) 14%);
+  --panel-2: var(--bg);
+  --panel-3: var(--bg);
+  --hover: color-mix(in srgb, var(--panel), var(--shade) 32%);
+  --line: color-mix(in srgb, var(--panel), var(--fg) 18%);
+  --line-strong: color-mix(in srgb, var(--panel), var(--fg) 33%);
+  --accent: var(--fg);
+  --accent-fg: var(--panel);
+  --focus: var(--fg);
+  --danger: var(--close-fg);
+  --danger-soft: var(--close-hover);
+}
+
+.tab.widget-tint[aria-selected="true"] {
+  box-shadow: inset 0 2px var(--fg);
+}
+
 .tabs-root {
   --app-region: no-drag;
   display: flex;
@@ -664,7 +705,7 @@ body {
 
 .modal.modal-settings {
   max-width: 680px;
-  height: min(490px, calc(100vh - 32px));
+  height: min(600px, calc(100vh - 32px));
 }
 
 .modal.modal-lg {
@@ -1028,6 +1069,91 @@ body {
   align-items: center;
   gap: 10px;
   flex-shrink: 0;
+}
+
+.widget-colors {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 158px;
+  gap: 12px 20px;
+  align-items: center;
+}
+
+.widget-colors hex-color-picker {
+  grid-row: span 2;
+  width: 100%;
+  height: 116px;
+  gap: 10px;
+  margin-block: 4px;
+}
+
+.widget-colors hex-color-picker::part(hue) {
+  flex-basis: 14px;
+  border-radius: var(--r-sm);
+}
+
+.widget-colors hex-color-picker::part(saturation) {
+  border-bottom: 0;
+  border-radius: var(--r-sm);
+}
+
+.widget-colors hex-color-picker:focus-within {
+  outline: 1px solid var(--focus);
+  outline-offset: 4px;
+}
+
+.widget-colors hex-color-picker::part(hue-pointer),
+.widget-colors hex-color-picker::part(saturation-pointer) {
+  width: 15px;
+  height: 15px;
+}
+
+.widget-palette {
+  display: grid;
+  grid-template-columns: repeat(4, auto);
+  justify-content: space-between;
+  row-gap: 9px;
+}
+
+.widget-custom {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  color: var(--fg-muted);
+  font-size: 12px;
+}
+
+.widget-swatch,
+.widget-sample {
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-sm);
+  color: white;
+}
+
+.widget-swatch {
+  cursor: pointer;
+}
+
+.widget-swatch.dark-ink {
+  color: black;
+}
+
+.widget-swatch:is(:hover, [aria-pressed="true"]) {
+  box-shadow: 0 0 0 1px var(--panel), 0 0 0 2px var(--fg-muted);
+}
+
+.widget-custom .modal-input {
+  width: 88px;
+  height: 28px;
+  font-family: var(--font-mono);
+}
+
+.widget-custom .modal-input[aria-invalid="true"] {
+  border-color: var(--danger);
 }
 
 /* Theme Radio Cards */
@@ -1603,6 +1729,22 @@ body {
   gap: 10px;
   padding: 24px;
   text-align: center;
+}
+
+.not-found strong {
+  font-size: clamp(60px, 12vh, 96px);
+  line-height: 1;
+  letter-spacing: -0.06em;
+  color: var(--fg-muted);
+}
+
+.not-found h1 {
+  font-size: 21px;
+  margin: 0;
+}
+
+.not-found button {
+  margin-top: 10px;
 }
 
 .empty h2 {

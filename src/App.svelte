@@ -1,6 +1,8 @@
 <script lang="ts">
   import { onMount, tick } from "svelte";
   import { on } from "svelte/events";
+  import WidgetColorPicker from "./components/WidgetColorPicker.svelte";
+  import { loadWidgetColors, setWidgetColor, useDarkInk, widgetColors } from "./lib/widgetColors.svelte";
   import { currentWindow } from "mygo-runtime";
   import { Dialog, RadioGroup, Select, Separator, Tabs } from "bits-ui";
   import {
@@ -69,6 +71,7 @@
   let settingsOpen = $state(false);
   let settingsTab = $state<SettingsTab>("appearance");
   let theme = $state<"system" | "light" | "dark">("system");
+  const widgetColor = $derived(widgetColors[model.activeId] ?? "");
   let devices = $state<MediaSettings | null>(null);
   let audioId = $state("");
   let videoId = $state("");
@@ -322,6 +325,7 @@
     if (!id) return;
     const next = await run("remove", () => Workspace.remove(id));
     if (next) {
+      setWidgetColor(id, "");
       model = next;
       await closeForm();
     }
@@ -643,7 +647,10 @@
 
     void (async () => {
       const next = await run("startup", () => Workspace.state());
-      if (next) model = next;
+      if (next) {
+        loadWidgetColors(next);
+        model = next;
+      }
       loading = false;
       try {
         const [list, dir, pendingPrompts, ver] = await Promise.all([
@@ -674,7 +681,12 @@
   });
 </script>
 
-<div class="app">
+<div
+  class="app"
+  class:widget-tint={!!widgetColor}
+  class:dark-ink={widgetColor && useDarkInk(widgetColor)}
+  style:--widget-color={widgetColor || undefined}
+>
   <!-- Titlebar Tabs and Window Captions -->
   <header class="titlebar">
     <Tabs.Root
@@ -687,10 +699,12 @@
     >
       <Tabs.List class="tabs" aria-label="Profil WhatsApp" bind:ref={tablist} {@attach tabsWheel}>
         {#each model.tabs as tab (tab.id)}
+          {@const color = widgetColors[tab.id]}
           <Tabs.Trigger
             value={tab.id}
             id={`tab-${tab.id}`}
-            class="tab"
+            class={color ? `tab widget-tint${useDarkInk(color) ? " dark-ink" : ""}` : "tab"}
+            style={color ? `--widget-color: ${color}` : undefined}
             title={tab.name}
             aria-label={tab.unread > 0 ? `${tab.name}, ${tab.unread} belum dibaca` : tab.name}
           >
@@ -1081,6 +1095,10 @@
               </section>
 
               {#if active}
+                {#key active.id}
+                  <WidgetColorPicker profile={active} />
+                {/key}
+
                 <section class="settings-section">
                   <header class="settings-section-head">
                     <div>
