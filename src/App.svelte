@@ -425,13 +425,12 @@
     });
     if (ok) {
       settingsMessage = "Cache profil aktif berhasil dibersihkan.";
-      if (settingsOpen && model.activeId) void loadDevices(model.activeId);
     }
   }
 
   $effect(() => {
-    const id = model.activeId;
-    if (settingsOpen) void loadDevices(id);
+    const id = activeTabId;
+    if (settingsOpen && settingsTab === "devices" && id) void loadDevices(id);
     else {
       deviceRequest++;
       devicesLoading = false;
@@ -468,6 +467,7 @@
     const el = view;
     const activeId = activeTabId;
     const modalActive = isModalOpen;
+    const skipCapture = settingsOpen;
     if (!el) return;
 
     let cancelled = false;
@@ -521,10 +521,10 @@
       }
       const needed = activeId || "";
       if (!needed) return; // no profile means nothing to hide or show
-      // Already hidden under a still: keep it, even when the active tab
-      // changed. Capturing needs a shown child, and re-showing one races the
-      // resize against the capture, so the previous still stands in.
-      if (hiddenFor) {
+      // Settings must not wait for WebView2 capture and JPEG encoding before
+      // the child window gets out of the way. Other dialogs keep their still.
+      if (skipCapture || hiddenFor) {
+        hiddenFor = needed;
         apply(true);
         return;
       }
@@ -1094,7 +1094,7 @@
                 </RadioGroup.Root>
               </section>
 
-              {#if active}
+              {#if active && settingsTab === "appearance"}
                 {#key active.id}
                   <WidgetColorPicker profile={active} />
                 {/key}
@@ -1262,11 +1262,21 @@
             </Tabs.Content>
 
             <Tabs.Content value="notifications" class="settings-sections">
-              <NotificationSettings />
+              {#if settingsTab === "notifications"}
+                {#key activeTabId}
+                  <NotificationSettings profile={active} />
+                {/key}
+              {/if}
             </Tabs.Content>
 
             <Tabs.Content value="volume" class="settings-sections">
-              <VolumeSettings />
+              {#if settingsTab === "volume" && active}
+                {#key activeTabId}
+                  <VolumeSettings profile={active} />
+                {/key}
+              {:else if !active}
+                <p class="settings-section-desc">Pilih profil untuk mengatur volume.</p>
+              {/if}
             </Tabs.Content>
 
             <Tabs.Content value="maintenance" class="settings-sections">

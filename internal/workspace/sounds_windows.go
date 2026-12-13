@@ -15,8 +15,12 @@ import (
 	"whatsappgui-new/internal/profile"
 )
 
-// NotificationSoundsChanged notifies the UI when notification sound settings change.
-var NotificationSoundsChanged = mygo.NewEvent[profile.NotificationSoundSettings]("notificationSoundsChanged")
+type NotificationSoundUpdate struct {
+	ProfileID string                            `json:"profileId"`
+	Settings  profile.NotificationSoundSettings `json:"settings"`
+}
+
+var NotificationSoundsChanged = mygo.NewEvent[NotificationSoundUpdate]("notificationSoundsChanged")
 
 type notificationSoundStore struct {
 	mu       sync.Mutex
@@ -25,14 +29,67 @@ type notificationSoundStore struct {
 	settings profile.NotificationSoundSettings
 	loaded   bool
 	loadErr  error
+	picks    map[string]soundPick
+	sequence int
 }
 
-func newNotificationSoundStore(file, dir string) *notificationSoundStore {
+type soundPick struct {
+	path string
+	id   int
+}
+
+func newNotificationSoundStore(root string) *notificationSoundStore {
 	return &notificationSoundStore{
-		file:     file,
-		dir:      dir,
-		settings: profile.DefaultNotificationSoundSettings(),
+		file: filepath.Join(root, "notification-sounds.json"),
+		dir:  filepath.Join(root, "sounds"),
 	}
+}
+
+// Seed existing tabs once. The settings file is written last so a partial
+// copy can resume without overwriting a profile's own choices.
+func (w *Workspace) migrateNotificationSounds(root string) error {
+	legacy := newNotificationSoundStore(root)
+	data, err := os.ReadFile(legacy.file)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	for _, store := range w.sounds {
+		if _, err := os.Stat(store.file); err == nil {
+			continue
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		if err := os.MkdirAll(store.dir, 0o700); err != nil {
+			return err
+		}
+		for _, kind := range []string{profile.SoundKindMessage, profile.SoundKindCall} {
+			src := legacy.customFilePathLocked(kind, "")
+			if src == "" {
+				continue
+			}
+			info, err := os.Stat(src)
+			if err != nil {
+				return err
+			}
+			if info.Size() > profile.MaxNotificationSoundBytes {
+				return errors.New("ukuran berkas audio melebihi batas 7 MB")
+			}
+			audio, err := os.ReadFile(src)
+			if err != nil {
+				return err
+			}
+			if err := writeFileAtomic(filepath.Join(store.dir, filepath.Base(src)), audio); err != nil {
+				return err
+			}
+		}
+		if err := writeFileAtomic(store.file, data); err != nil {
+			return err
+		}
+	}
+	return os.Rename(legacy.file, legacy.file+".migrated")
 }
 
 func (s *notificationSoundStore) ensureLoadedLocked() (profile.NotificationSoundSettings, error) {
@@ -98,7 +155,7 @@ func (s *notificationSoundStore) customFilePathLocked(kind, fileName string) str
 	return ""
 }
 
-func (s *notificationSoundStore) removeKindFilesLocked(kind string) error {
+func (s *notificationSoundStore) removeKindFilesLocked(kind, keep string) error {
 	entries, err := os.ReadDir(s.dir)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
@@ -108,7 +165,7 @@ func (s *notificationSoundStore) removeKindFilesLocked(kind string) error {
 	}
 	prefix := kind + "."
 	for _, entry := range entries {
-		if entry.IsDir() {
+		if entry.IsDir() || strings.EqualFold(entry.Name(), keep) {
 			continue
 		}
 		if strings.HasPrefix(strings.ToLower(entry.Name()), prefix) {
@@ -146,149 +203,140 @@ func (s *notificationSoundStore) get() (profile.NotificationSoundSettings, error
 func (s *notificationSoundStore) set(next profile.NotificationSoundSettings) (profile.NotificationSoundSettings, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	current, _ := s.ensureLoadedLocked()
-	// Preserve existing custom file metadata when switching modes or adjusting volume.
-	if next.Message.FileName == "" && current.Message.FileName != "" {
-		next.Message.FileName = current.Message.FileName
-		next.Message.MimeType = current.Message.MimeType
+	current, err := s.ensureLoadedLocked()
+	if err != nil {
+		return profile.NotificationSoundSettings{}, err
 	}
-	if next.Call.FileName == "" && current.Call.FileName != "" {
-		next.Call.FileName = current.Call.FileName
-		next.Call.MimeType = current.Call.MimeType
+	// Validate both drafts before replacing either file. A path can only come
+	// from this profile's native picker, never from the webview.
+	changes := []struct {
+		kind   string
+		next   *profile.NotificationSoundChoice
+		before profile.NotificationSoundChoice
+		audio  []byte
+		target string
+	}{
+		{kind: profile.SoundKindMessage, next: &next.Message, before: current.Message},
+		{kind: profile.SoundKindCall, next: &next.Call, before: current.Call},
+	}
+	for i := range changes {
+		change := &changes[i]
+		choice := change.next
+		if choice.Selection != 0 {
+			pick := s.picks[change.kind]
+			if pick.id != choice.Selection {
+				return current, errors.New("pilihan audio sudah berubah, pilih kembali berkasnya")
+			}
+			raw, mime, err := readSoundFile(pick.path)
+			if err != nil {
+				return current, err
+			}
+			choice.FileName, choice.MimeType = filepath.Base(pick.path), mime
+			change.audio = raw
+			ext := strings.ToLower(filepath.Ext(pick.path))
+			if ext == "" {
+				ext = ".bin"
+			}
+			change.target = change.kind + ext
+		} else if choice.FileName != "" {
+			choice.FileName, choice.MimeType = change.before.FileName, change.before.MimeType
+			if choice.Mode == profile.SoundModeCustom && s.customFilePathLocked(change.kind, choice.FileName) == "" {
+				return current, errors.New("berkas audio kustom belum tersedia")
+			}
+		} else {
+			choice.MimeType = ""
+		}
 	}
 	normalized, err := profile.NormalizeNotificationSoundSettings(next)
 	if err != nil {
-		return profile.NotificationSoundSettings{}, err
+		return current, err
 	}
-	if normalized.Message.Mode == profile.SoundModeCustom && s.customFilePathLocked(profile.SoundKindMessage, normalized.Message.FileName) == "" {
-		return profile.NotificationSoundSettings{}, errors.New("berkas audio kustom pesan masuk belum tersedia")
-	}
-	if normalized.Call.Mode == profile.SoundModeCustom && s.customFilePathLocked(profile.SoundKindCall, normalized.Call.FileName) == "" {
-		return profile.NotificationSoundSettings{}, errors.New("berkas audio kustom telepon masuk belum tersedia")
+	for _, change := range changes {
+		if change.target == "" {
+			continue
+		}
+		if err := os.MkdirAll(s.dir, 0o700); err != nil {
+			return current, err
+		}
+		if err := writeFileAtomic(filepath.Join(s.dir, change.target), change.audio); err != nil {
+			return current, err
+		}
 	}
 	if err := s.saveLocked(normalized); err != nil {
-		return profile.NotificationSoundSettings{}, err
+		return current, err
+	}
+	for _, change := range changes {
+		if change.target != "" || (change.before.FileName != "" && change.next.FileName == "") {
+			delete(s.picks, change.kind)
+			if err := s.removeKindFilesLocked(change.kind, change.target); err != nil {
+				return normalized, err
+			}
+		}
 	}
 	return normalized, nil
 }
 
-func (s *notificationSoundStore) importFile(kind, srcPath string) (profile.NotificationSoundSettings, error) {
-	if !profile.ValidSoundKind(kind) {
-		return profile.NotificationSoundSettings{}, errors.New("jenis suara notifikasi tidak valid")
-	}
-	ext := strings.ToLower(filepath.Ext(srcPath))
+func readSoundFile(srcPath string) ([]byte, string, error) {
 	info, err := os.Stat(srcPath)
 	if err != nil {
-		return profile.NotificationSoundSettings{}, err
+		return nil, "", err
 	}
-	if info.IsDir() {
-		return profile.NotificationSoundSettings{}, errors.New("tidak dapat memilih folder sebagai suara notifikasi")
-	}
-	if info.Size() == 0 {
-		return profile.NotificationSoundSettings{}, errors.New("berkas audio kosong")
-	}
-	if info.Size() > profile.MaxNotificationSoundBytes {
-		return profile.NotificationSoundSettings{}, errors.New("ukuran berkas audio melebihi batas 7 MB")
+	if !info.Mode().IsRegular() || info.Size() == 0 || info.Size() > profile.MaxNotificationSoundBytes {
+		return nil, "", errors.New("pilih berkas audio tidak kosong, maksimal 7 MB")
 	}
 	raw, err := os.ReadFile(srcPath)
 	if err != nil {
-		return profile.NotificationSoundSettings{}, err
+		return nil, "", err
 	}
 	if len(raw) > profile.MaxNotificationSoundBytes {
-		return profile.NotificationSoundSettings{}, errors.New("ukuran berkas audio melebihi batas 7 MB")
+		return nil, "", errors.New("ukuran berkas audio melebihi batas 7 MB")
 	}
-	mimeType, ok := profile.SoundMimeTypeForExt(ext)
+	mime, ok := profile.SoundMimeTypeForExt(filepath.Ext(srcPath))
 	if !ok {
-		detected := http.DetectContentType(raw[:min(512, len(raw))])
-		switch {
-		case strings.HasPrefix(detected, "audio/"):
-			mimeType = detected
-		case detected == "application/ogg":
-			mimeType = "audio/ogg"
-		default:
-			return profile.NotificationSoundSettings{}, errors.New("format audio harus MP3, WAV, OGG, OPUS, M4A, AAC, FLAC, atau WEBM")
-		}
-		if ext == "" {
-			ext = ".bin"
+		mime = http.DetectContentType(raw)
+		if mime == "application/ogg" {
+			mime = "audio/ogg"
+		} else if !strings.HasPrefix(mime, "audio/") {
+			return nil, "", errors.New("format audio harus MP3, WAV, OGG, OPUS, M4A, AAC, FLAC, atau WEBM")
 		}
 	}
-
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	current, _ := s.ensureLoadedLocked()
-	if err := os.MkdirAll(s.dir, 0o755); err != nil {
-		return profile.NotificationSoundSettings{}, err
-	}
-	if err := s.removeKindFilesLocked(kind); err != nil {
-		return profile.NotificationSoundSettings{}, err
-	}
-	target := filepath.Join(s.dir, kind+ext)
-	if err := writeFileAtomic(target, raw); err != nil {
-		return profile.NotificationSoundSettings{}, err
-	}
-	choice := profile.NotificationSoundChoice{
-		Mode:     profile.SoundModeCustom,
-		Preset:   current.Message.Preset,
-		FileName: filepath.Base(srcPath),
-		MimeType: mimeType,
-		Volume:   current.Message.Volume,
-	}
-	if kind == profile.SoundKindCall {
-		choice.Preset = current.Call.Preset
-		choice.Volume = current.Call.Volume
-		current.Call = choice
-	} else {
-		current.Message = choice
-	}
-	normalized, err := profile.NormalizeNotificationSoundSettings(current)
-	if err != nil {
-		return profile.NotificationSoundSettings{}, err
-	}
-	if err := s.saveLocked(normalized); err != nil {
-		return profile.NotificationSoundSettings{}, err
-	}
-	return normalized, nil
+	return raw, mime, nil
 }
 
-func (s *notificationSoundStore) clearCustom(kind string) (profile.NotificationSoundSettings, error) {
-	if !profile.ValidSoundKind(kind) {
-		return profile.NotificationSoundSettings{}, errors.New("jenis suara notifikasi tidak valid")
+func (s *notificationSoundStore) pickFile(kind, path string) (profile.NotificationSoundChoice, error) {
+	_, mime, err := readSoundFile(path)
+	if err != nil {
+		return profile.NotificationSoundChoice{}, err
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	current, _ := s.ensureLoadedLocked()
-	if err := s.removeKindFilesLocked(kind); err != nil {
-		return profile.NotificationSoundSettings{}, err
+	if s.picks == nil {
+		s.picks = make(map[string]soundPick)
 	}
-	reset := func(c profile.NotificationSoundChoice) profile.NotificationSoundChoice {
-		if c.Mode == profile.SoundModeCustom {
-			c.Mode = profile.SoundModeDefault
-		}
-		c.FileName = ""
-		c.MimeType = ""
-		return c
-	}
-	if kind == profile.SoundKindCall {
-		current.Call = reset(current.Call)
-	} else {
-		current.Message = reset(current.Message)
-	}
-	normalized, err := profile.NormalizeNotificationSoundSettings(current)
-	if err != nil {
-		return profile.NotificationSoundSettings{}, err
-	}
-	if err := s.saveLocked(normalized); err != nil {
-		return profile.NotificationSoundSettings{}, err
-	}
-	return normalized, nil
+	s.sequence++
+	s.picks[kind] = soundPick{path: path, id: s.sequence}
+	return profile.NotificationSoundChoice{
+		Mode: profile.SoundModeCustom, FileName: filepath.Base(path), MimeType: mime, Selection: s.sequence,
+	}, nil
 }
 
-func (s *notificationSoundStore) customDataURL(kind string) (string, error) {
+func (s *notificationSoundStore) customDataURL(kind string, selection int) (string, error) {
 	if !profile.ValidSoundKind(kind) {
 		return "", errors.New("jenis suara notifikasi tidak valid")
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if selection != 0 {
+		pick := s.picks[kind]
+		if pick.id != selection {
+			return "", errors.New("pilihan audio sudah berubah")
+		}
+		raw, mime, err := readSoundFile(pick.path)
+		if err != nil {
+			return "", err
+		}
+		return "data:" + mime + ";base64," + base64.StdEncoding.EncodeToString(raw), nil
+	}
 	settings, _ := s.ensureLoadedLocked()
 	choice := settings.Message
 	if kind == profile.SoundKindCall {
@@ -341,34 +389,33 @@ func (s *notificationSoundStore) payload() profile.NotificationSoundsPayload {
 	}
 }
 
-// GetNotificationSounds returns the workspace notification sound configuration.
-func (w *Workspace) GetNotificationSounds() (profile.NotificationSoundSettings, error) {
-	if w.sounds == nil {
-		return profile.DefaultNotificationSoundSettings(), nil
+func (w *Workspace) soundStore(id string) (*notificationSoundStore, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	store := w.sounds[id]
+	if store == nil {
+		return nil, errors.New("profil tidak ditemukan")
 	}
-	return w.sounds.get()
+	return store, nil
 }
 
-// SetNotificationSounds saves and applies notification sound settings to all profiles.
-func (w *Workspace) SetNotificationSounds(settings profile.NotificationSoundSettings) error {
-	if w.sounds == nil {
-		return errors.New("penyimpanan suara notifikasi belum siap")
-	}
-	saved, err := w.sounds.set(settings)
+// GetNotificationSounds returns one profile's message, call and playback settings.
+func (w *Workspace) GetNotificationSounds(id string) (profile.NotificationSoundSettings, error) {
+	store, err := w.soundStore(id)
 	if err != nil {
-		return err
+		return profile.NotificationSoundSettings{}, err
 	}
-	return w.broadcastNotificationSounds(saved)
+	return store.get()
 }
 
-// ChooseNotificationSound opens a file picker to import a custom audio file for
-// incoming messages ("message") or incoming calls ("call").
-func (w *Workspace) ChooseNotificationSound(kind string) (profile.NotificationSoundSettings, error) {
+// ChooseNotificationSound stages a choice for preview without changing playback.
+func (w *Workspace) ChooseNotificationSound(id, kind string) (profile.NotificationSoundChoice, error) {
 	if !profile.ValidSoundKind(kind) {
-		return profile.NotificationSoundSettings{}, errors.New("jenis suara notifikasi tidak valid")
+		return profile.NotificationSoundChoice{}, errors.New("jenis suara notifikasi tidak valid")
 	}
-	if w.sounds == nil {
-		return profile.NotificationSoundSettings{}, errors.New("penyimpanan suara notifikasi belum siap")
+	store, err := w.soundStore(id)
+	if err != nil {
+		return profile.NotificationSoundChoice{}, err
 	}
 	title := "Pilih suara notifikasi pesan masuk"
 	if kind == profile.SoundKindCall {
@@ -383,55 +430,41 @@ func (w *Workspace) ChooseNotificationSound(kind string) (profile.NotificationSo
 			{Name: "Semua Berkas (*.*)", Extensions: []string{"*"}},
 		},
 	})
-	if err != nil {
-		return profile.NotificationSoundSettings{}, err
+	if err != nil || len(paths) == 0 {
+		return profile.NotificationSoundChoice{}, err
 	}
-	if len(paths) == 0 {
-		return w.sounds.get()
-	}
-	saved, err := w.sounds.importFile(kind, paths[0])
-	if err != nil {
-		return profile.NotificationSoundSettings{}, err
-	}
-	return saved, w.broadcastNotificationSounds(saved)
+	return store.pickFile(kind, paths[0])
 }
 
-// ClearNotificationSound removes a custom audio file and restores the default sound.
-func (w *Workspace) ClearNotificationSound(kind string) (profile.NotificationSoundSettings, error) {
-	if w.sounds == nil {
-		return profile.NotificationSoundSettings{}, errors.New("penyimpanan suara notifikasi belum siap")
-	}
-	saved, err := w.sounds.clearCustom(kind)
+// NotificationSoundPreview reads the saved tone or an unapplied file choice.
+func (w *Workspace) NotificationSoundPreview(id, kind string, selection int) (string, error) {
+	store, err := w.soundStore(id)
 	if err != nil {
-		return profile.NotificationSoundSettings{}, err
+		return "", err
 	}
-	return saved, w.broadcastNotificationSounds(saved)
+	return store.customDataURL(kind, selection)
 }
 
-// NotificationSoundPreview returns a data URL for testing the saved custom audio file.
-func (w *Workspace) NotificationSoundPreview(kind string) (string, error) {
-	if w.sounds == nil {
-		return "", nil
-	}
-	return w.sounds.customDataURL(kind)
-}
-
-func (w *Workspace) broadcastNotificationSounds(settings profile.NotificationSoundSettings) error {
-	if w.window != nil && !w.window.IsDestroyed() {
-		_ = NotificationSoundsChanged.Emit(w.window, settings)
-	}
-	payload := w.sounds.payload()
+// SetNotificationSounds commits the draft only when the user presses Apply.
+func (w *Workspace) SetNotificationSounds(id string, settings profile.NotificationSoundSettings) (profile.NotificationSoundSettings, error) {
 	w.mu.Lock()
-	procs := make([]*profileProcess, 0, len(w.processes))
-	for _, p := range w.processes {
-		procs = append(procs, p)
+	store := w.sounds[id]
+	if store == nil {
+		w.mu.Unlock()
+		return profile.NotificationSoundSettings{}, errors.New("profil tidak ditemukan")
 	}
+	saved, err := store.set(settings)
+	p := w.processes[id]
 	w.mu.Unlock()
-	var errs []error
-	for _, p := range procs {
-		if err := w.sendCommand(p, profile.Command{Action: "sounds", Sounds: &payload}); err != nil {
-			errs = append(errs, err)
-		}
+	if err != nil {
+		return profile.NotificationSoundSettings{}, err
 	}
-	return errors.Join(errs...)
+	if w.window != nil && !w.window.IsDestroyed() {
+		_ = NotificationSoundsChanged.Emit(w.window, NotificationSoundUpdate{ProfileID: id, Settings: saved})
+	}
+	if p != nil {
+		payload := store.payload()
+		err = w.sendCommand(p, profile.Command{Action: "sounds", Sounds: &payload})
+	}
+	return saved, err
 }

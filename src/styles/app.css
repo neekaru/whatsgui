@@ -1549,8 +1549,14 @@ body {
 }
 
 .sound-volume-inline input[type="range"] {
-  width: 82px;
+  width: 136px;
   accent-color: var(--accent);
+}
+
+.sound-volume-inline span {
+  min-width: 34px;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
 }
 
 .status-badge {

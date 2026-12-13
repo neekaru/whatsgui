@@ -1,3 +1,3 @@
-- [ ] Suara Notifikasi & Telepon per profil — pilih nada pesan dan nada panggilan berbeda untuk setiap profil agar pengguna bisa mengenali akun yang menerima pesan atau panggilan.
+- [x] Suara Notifikasi & Telepon per profil — nada dan file audio terpisah. Volume pesan, telepon, dan stiker diatur di menu Volume.
 - [x] Warna widget per profil — palet, pemilih warna, HEX, dan reset untuk setiap tab. Bilah alat mengikuti profil aktif tanpa mengubah tema WhatsApp atau warna tombol jendela.
 - [x] Halaman 404 — tampilkan saran untuk memeriksa koneksi internet dan tombol Refresh saja.

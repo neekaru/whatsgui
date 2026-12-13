@@ -14,13 +14,13 @@ Svelte 5 + Bits UI render the shell.
 - **Tray** — closing the window hides it to the tray; profiles keep counting
   messages. Menu: *Buka WhatsApp*, unread total, *Jangan Ganggu* (Do Not
   Disturb, with an optional daily local-time window), *Keluar*.
-- **Notifications** — photo notifications (see below) and custom message/call
-  sounds. Message sounds play one at a time per profile. Pop-ups and incoming
-  calls don't wait for the queue.
-- **Volume** — per-source playback volume (0–100%, 0 mutes) inside WhatsApp;
-  currently the sound stickers. A new volume is one default in
-  `profile.DefaultVolumes`, one target in the preload `volumes` section, and one
-  row in `VolumeSettings.svelte`.
+- **Notifications** — photo notifications and separate message and call sounds
+  for each profile. Message sounds play one at a time without delaying pop-ups
+  or calls. Do Not Disturb still applies to all profiles.
+- **Volume** — select a profile, then open *Pengaturan → Volume* to adjust its
+  message tone, ringtone and audio stickers. Existing profiles start with the
+  previous shared settings; changing one no longer changes the others.
+  Press *Terapkan* in *Notifikasi* or *Volume* to save that panel's changes.
 - **Downloads** — per-profile download directory, accept/rename prompt,
   preview, and *open* / *show in folder*.
 - **Userscripts** — `.user.js` manager with an offline-intellisense Monaco

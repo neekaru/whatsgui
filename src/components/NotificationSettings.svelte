@@ -1,11 +1,12 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import { Select, Switch } from "bits-ui";
-  import { Check, ChevronDown, Play, Square, Trash, Upload, Volume2 } from "@lucide/svelte";
+  import { Check, ChevronDown, Play, Square, Trash, Upload } from "@lucide/svelte";
   import {
     Workspace,
     events,
     type DNDSettings,
+    type Tab,
     type NotificationSoundChoice,
     type NotificationSoundSettings,
   } from "../lib/mygo";
@@ -16,15 +17,19 @@
     type SoundKind,
   } from "../lib/notificationSounds";
 
+  let { profile }: { profile: Tab | null } = $props();
+  const profileId = $derived(profile?.id ?? "");
   let settings = $state<DNDSettings | null>(null);
   let sounds = $state<NotificationSoundSettings | null>(null);
   let saving = $state(false);
   let soundSaving = $state(false);
+  let soundDirty = $state(false);
   let error = $state("");
   let saved = $state(false);
   let soundSaved = $state(false);
   let playingKind = $state<SoundKind | null>(null);
 
+  let previewRequest = 0;
   let previewAudio: HTMLAudioElement | null = null;
   let previewObjectUrl = "";
   let soundSavedTimer: ReturnType<typeof setTimeout> | undefined;
@@ -43,6 +48,7 @@
   ];
 
   function stopPreview() {
+    previewRequest++;
     if (previewAudio) {
       previewAudio.pause();
       previewAudio.currentTime = 0;
@@ -60,18 +66,20 @@
     const offDnd = events.dndChanged.on((value) => {
       settings = value;
     });
-    const offSounds = events.notificationSoundsChanged.on((value) => {
-      sounds = value;
+    const offSounds = events.notificationSoundsChanged.on((update) => {
+      if (update.profileId === profileId && !soundDirty) sounds = update.settings;
     });
-    void Promise.all([Workspace.getDND(), Workspace.getNotificationSounds()])
-      .then(([dndValue, soundValue]) => {
-        if (!live) return;
-        settings = dndValue;
-        sounds = soundValue;
-      })
-      .catch((e: unknown) => {
-        if (live) error = e instanceof Error ? e.message : String(e);
-      });
+    const loadError = (e: unknown) => {
+      if (live) error = e instanceof Error ? e.message : String(e);
+    };
+    void Workspace.getDND().then((value) => {
+      if (live) settings = value;
+    }).catch(loadError);
+    if (profileId) {
+      void Workspace.getNotificationSounds(profileId).then((value) => {
+        if (live && !sounds) sounds = value;
+      }).catch(loadError);
+    }
     return () => {
       live = false;
       clearTimeout(soundSavedTimer);
@@ -107,13 +115,22 @@
     }
   }
 
-  async function commitSounds(next: NotificationSoundSettings) {
-    if (soundSaving) return;
+  function editSound(kind: SoundKind, change: Partial<NotificationSoundChoice>) {
+    if (!sounds) return;
+    stopPreview();
+    sounds[kind] = { ...sounds[kind], ...change };
+    soundSaved = false;
+    soundDirty = true;
+  }
+
+  async function commitSounds() {
+    if (!sounds || !soundDirty || soundSaving) return;
+    stopPreview();
     soundSaving = true;
     error = "";
     try {
-      await Workspace.setNotificationSounds(next);
-      sounds = next;
+      sounds = await Workspace.setNotificationSounds(profileId, sounds);
+      soundDirty = false;
       showSoundSaved();
     } catch (e) {
       error = e instanceof Error ? e.message : String(e);
@@ -122,44 +139,13 @@
     }
   }
 
-  async function onModeChange(kind: SoundKind, mode: string) {
-    if (!sounds) return;
-    stopPreview();
+  function onModeChange(kind: SoundKind, mode: string) {
+    if (!sounds || !mode || mode === sounds[kind].mode) return;
     if (mode === "custom" && !sounds[kind].fileName) {
-      await chooseCustomSound(kind);
+      void chooseCustomSound(kind);
       return;
     }
-    const next: NotificationSoundSettings = {
-      ...sounds,
-      [kind]: { ...sounds[kind], mode },
-    };
-    sounds = next;
-    await commitSounds(next);
-  }
-
-  async function onPresetChange(kind: SoundKind, preset: string) {
-    if (!sounds) return;
-    stopPreview();
-    const next: NotificationSoundSettings = {
-      ...sounds,
-      [kind]: { ...sounds[kind], mode: "preset", preset },
-    };
-    sounds = next;
-    await commitSounds(next);
-  }
-
-  async function onVolumeCommit(kind: SoundKind, volume: number) {
-    if (!sounds) return;
-    const clamped = Math.min(100, Math.max(10, Math.round(volume)));
-    const next: NotificationSoundSettings = {
-      ...sounds,
-      [kind]: { ...sounds[kind], volume: clamped },
-    };
-    sounds = next;
-    if (previewAudio && playingKind === kind) {
-      previewAudio.volume = clamped / 100;
-    }
-    await commitSounds(next);
+    editSound(kind, { mode });
   }
 
   async function chooseCustomSound(kind: SoundKind) {
@@ -168,26 +154,8 @@
     soundSaving = true;
     error = "";
     try {
-      const updated = await Workspace.chooseNotificationSound(kind);
-      sounds = updated;
-      if (updated[kind].mode === "custom") {
-        showSoundSaved();
-      }
-    } catch (e) {
-      error = e instanceof Error ? e.message : String(e);
-    } finally {
-      soundSaving = false;
-    }
-  }
-
-  async function clearCustomSound(kind: SoundKind) {
-    if (soundSaving) return;
-    stopPreview();
-    soundSaving = true;
-    error = "";
-    try {
-      sounds = await Workspace.clearNotificationSound(kind);
-      showSoundSaved();
+      const { fileName, mimeType, selection } = await Workspace.chooseNotificationSound(profileId, kind);
+      if (selection) editSound(kind, { mode: "custom", fileName, mimeType, selection });
     } catch (e) {
       error = e instanceof Error ? e.message : String(e);
     } finally {
@@ -201,11 +169,13 @@
       return;
     }
     stopPreview();
+    const request = previewRequest;
     error = "";
     try {
       let src = "";
       if (choice.mode === "custom") {
-        src = await Workspace.notificationSoundPreview(kind);
+        src = await Workspace.notificationSoundPreview(profileId, kind, choice.selection ?? 0);
+        if (request !== previewRequest) return;
         if (!src) {
           error = "Berkas audio kustom belum tersedia.";
           return;
@@ -225,6 +195,7 @@
       playingKind = kind;
       await audio.play();
     } catch (e) {
+      if (request !== previewRequest) return;
       stopPreview();
       error = e instanceof Error ? e.message : String(e);
     }
@@ -246,13 +217,13 @@
   }
 </script>
 
-<div class="settings-sections" aria-label="Pengaturan Notifikasi">
+{#snippet dndControls()}
   {#if settings}
     <section class="settings-section">
       <header class="settings-section-head">
         <div>
           <h3 class="settings-section-title">Jangan Ganggu (DND)</h3>
-          <p class="settings-section-desc">Senyapkan notifikasi pop-up dan suara masuk. Angka belum dibaca tetap diperbarui.</p>
+          <p class="settings-section-desc">Berlaku untuk semua profil. Angka belum dibaca tetap diperbarui.</p>
         </div>
         <div class="settings-section-actions">
           {#if saved}
@@ -324,20 +295,26 @@
         </div>
       </div>
     </section>
+  {/if}
+{/snippet}
 
-    {#if sounds}
+<div class="settings-sections" aria-label="Pengaturan Notifikasi">
+  {#if settings}
+    {#if profile && sounds}
       <section class="settings-section">
         <header class="settings-section-head">
           <div>
             <h3 class="settings-section-title">Suara Notifikasi &amp; Telepon</h3>
-            <p class="settings-section-desc">Mendukung berkas MP3, WAV, OGG, M4A, dan FLAC (maks. 7 MB).</p>
+            <p class="settings-section-desc">Nada untuk <strong>{profile.name}</strong>. Sesuaikan volumenya di menu Volume.</p>
           </div>
-          {#if soundSaved}
-            <span class="status-badge success" role="status">
-              <Check size={12} strokeWidth={2.3} />
-              <span>Diterapkan</span>
-            </span>
-          {/if}
+          <div class="settings-section-actions">
+            {#if soundSaved}
+              <span class="status-badge success" role="status"><Check size={12} /> Tersimpan</span>
+            {/if}
+            <button class="btn btn-primary btn-sm" type="button" disabled={soundSaving || !soundDirty} onclick={commitSounds}>
+              Terapkan
+            </button>
+          </div>
         </header>
 
         <div class="setting-list">
@@ -364,7 +341,7 @@
                   type="single"
                   value={choice.mode}
                   disabled={soundSaving}
-                  onValueChange={(value) => { if (value) void onModeChange(ch.kind, value); }}
+                  onValueChange={(value) => onModeChange(ch.kind, value)}
                 >
                   <Select.Trigger class="bits-select-trigger compact" aria-label="Sumber suara {ch.title}">
                     <span class="bits-select-value">{modeLabel(choice.mode)}</span>
@@ -389,7 +366,9 @@
                     type="single"
                     value={choice.preset || ch.presets[0]?.id || ""}
                     disabled={soundSaving}
-                    onValueChange={(value) => { if (value) void onPresetChange(ch.kind, value); }}
+                    onValueChange={(preset) => {
+                      if (preset && preset !== choice.preset) editSound(ch.kind, { preset });
+                    }}
                   >
                     <Select.Trigger class="bits-select-trigger compact" aria-label="Preset {ch.title}">
                       <span class="bits-select-value">{presetLabel(ch.kind, choice.preset)}</span>
@@ -425,7 +404,10 @@
                     class="btn btn-secondary btn-icon-only"
                     type="button"
                     disabled={soundSaving}
-                    onclick={() => void clearCustomSound(ch.kind)}
+                    onclick={() => editSound(ch.kind, {
+                      mode: choice.mode === "custom" ? "default" : choice.mode,
+                      fileName: "", mimeType: "", selection: 0,
+                    })}
                     title="Hapus file audio kustom"
                     aria-label="Hapus file audio kustom"
                   >
@@ -434,51 +416,31 @@
                 {/if}
 
                 {#if choice.mode === "preset" || choice.mode === "custom"}
-                  <div class="sound-volume-inline">
-                    <Volume2 size={14} aria-hidden="true" />
-                    <input
-                      id="sound-vol-{ch.kind}"
-                      type="range"
-                      min="10"
-                      max="100"
-                      step="5"
-                      aria-label="Volume {ch.title}"
-                      value={choice.volume}
-                      disabled={soundSaving}
-                      oninput={(e) => {
-                        const val = Number(e.currentTarget.value);
-                        if (sounds) {
-                          sounds = { ...sounds, [ch.kind]: { ...sounds[ch.kind], volume: val } };
-                        }
-                        if (previewAudio && playingKind === ch.kind) {
-                          previewAudio.volume = val / 100;
-                        }
-                      }}
-                      onchange={(e) => void onVolumeCommit(ch.kind, Number(e.currentTarget.value))}
-                    />
-                    <span>{choice.volume}%</span>
-                    <button
-                      class="btn btn-secondary btn-icon-only"
-                      type="button"
-                      disabled={soundSaving || (choice.mode === "custom" && !choice.fileName)}
-                      onclick={() => void togglePreview(ch.kind, choice)}
-                      title={playingKind === ch.kind ? "Hentikan pratinjau" : "Uji suara"}
-                      aria-label={playingKind === ch.kind ? "Hentikan pratinjau" : "Uji suara"}
-                    >
-                      {#if playingKind === ch.kind}
-                        <Square size={13} strokeWidth={2} />
-                      {:else}
-                        <Play size={13} strokeWidth={2} />
-                      {/if}
-                    </button>
-                  </div>
+                  <button
+                    class="btn btn-secondary btn-icon-only"
+                    type="button"
+                    disabled={soundSaving || (choice.mode === "custom" && !choice.fileName)}
+                    onclick={() => void togglePreview(ch.kind, choice)}
+                    title={playingKind === ch.kind ? "Hentikan pratinjau" : "Uji suara"}
+                    aria-label={`${playingKind === ch.kind ? "Hentikan pratinjau" : "Uji suara"} ${ch.title}`}
+                  >
+                    {#if playingKind === ch.kind}
+                      <Square size={13} strokeWidth={2} />
+                    {:else}
+                      <Play size={13} strokeWidth={2} />
+                    {/if}
+                  </button>
                 {/if}
               </div>
             </div>
           {/each}
         </div>
+        <p class="settings-section-desc">MP3, WAV, OGG, M4A, dan FLAC (maks. 7 MB).</p>
       </section>
+    {:else if !profile}
+      <p class="settings-section-desc">Pilih profil untuk mengatur suara notifikasi dan telepon.</p>
     {/if}
+    {@render dndControls()}
   {:else if !error}
     <div class="loading-state">
       <p>Memuat pengaturan notifikasi…</p>

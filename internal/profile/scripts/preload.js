@@ -819,6 +819,7 @@ html.__workspace-blur-fallback #app:hover { filter: none; }`;
     }
     if (queue && queue !== messages) return;
     if (queue) queue.audio = element;
+    element.volume = clampVolume(config[kind].volume);
     await originalPlay.call(element);
   }
 

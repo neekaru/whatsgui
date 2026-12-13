@@ -118,7 +118,7 @@ type Workspace struct {
 	downloadDirs    map[string]string
 	downloadPrompts map[string]DownloadPrompt
 	userscripts     *userscriptStore
-	sounds          *notificationSoundStore
+	sounds          map[string]*notificationSoundStore
 	updater         *updaterState
 }
 
@@ -146,7 +146,7 @@ func openWorkspace() (*Workspace, error) {
 		processes:   make(map[string]*profileProcess),
 		tray:        newTrayState(filepath.Join(dir, "dnd.json")),
 		userscripts: newUserscriptStore(filepath.Join(dir, "userscripts"), filepath.Join(dir, "userscripts.json")),
-		sounds:      newNotificationSoundStore(filepath.Join(dir, "notification-sounds.json"), filepath.Join(dir, "sounds")),
+		sounds:      make(map[string]*notificationSoundStore),
 		updater:     newUpdaterState(),
 	}
 	if err := w.loadDND(); err != nil {
@@ -158,6 +158,7 @@ func openWorkspace() (*Workspace, error) {
 	if errors.Is(err, os.ErrNotExist) {
 		w.data = State{Tabs: []Tab{newTab("WhatsApp 1")}}
 		w.data.ActiveID = w.data.Tabs[0].ID
+		w.sounds[w.data.ActiveID] = newNotificationSoundStore(w.profileDir(w.data.ActiveID))
 		if err := w.save(w.data); err != nil {
 			return nil, err
 		}
@@ -208,6 +209,10 @@ func openWorkspace() (*Workspace, error) {
 		if err := w.migrateProfile(tab.ID); err != nil {
 			return nil, err
 		}
+		w.sounds[tab.ID] = newNotificationSoundStore(w.profileDir(tab.ID))
+	}
+	if err := w.migrateNotificationSounds(dir); err != nil {
+		log.Printf("migrasi suara profil: %v", err)
 	}
 	if !alreadyInitialized && oldName != "" {
 		if exePath, exeErr := os.Executable(); exeErr == nil {
@@ -419,11 +424,14 @@ func (w *Workspace) Create(name string) (State, error) {
 	state := w.snapshot()
 	state.Tabs = append(state.Tabs, tab)
 	state.ActiveID = tab.ID
+	w.sounds[tab.ID] = newNotificationSoundStore(w.profileDir(tab.ID))
 	if err := w.start(tab.ID); err != nil {
+		delete(w.sounds, tab.ID)
 		return State{}, err
 	}
 	if err := w.save(state); err != nil {
 		w.stop(tab.ID)
+		delete(w.sounds, tab.ID)
 		return State{}, err
 	}
 	w.setSelection(state)
@@ -519,6 +527,7 @@ func (w *Workspace) Remove(id string) (State, error) {
 	w.setSelection(state)
 	w.addUnread(-removed)
 	w.stop(id)
+	delete(w.sounds, id)
 	w.notifications.Range(func(key, value any) bool {
 		if strings.HasPrefix(key.(string), id+"/") {
 			value.(*mygo.Notification).Close()
@@ -794,8 +803,8 @@ func (w *Workspace) beginProfile(id string) (*profileProcess, error) {
 	p.job = job
 	payloads, _ := w.activeUserscriptPayloads()
 	var soundPayload *profile.NotificationSoundsPayload
-	if w.sounds != nil {
-		sp := w.sounds.payload()
+	if store := w.sounds[id]; store != nil {
+		sp := store.payload()
 		soundPayload = &sp
 	}
 	if err := w.sendCommand(p, profile.Command{Action: "start", Theme: w.theme, Userscripts: payloads, Sounds: soundPayload}); err != nil {
@@ -1040,14 +1049,16 @@ func (w *Workspace) notify(id string, msg profile.Message) error {
 		return errors.New("tab notifikasi tidak ditemukan")
 	}
 	name := w.data.Tabs[i].Name
+	store := w.sounds[id]
 	w.mu.Unlock()
 	// Do Not Disturb is the user's own choice: counts keep coming from the
 	// page, only the popup and its sound are dropped.
 	if w.DNDActive() {
 		return nil
 	}
-	if w.sounds != nil && w.sounds.payload().Message.Mode != profile.SoundModeDefault {
-		msg.Silent = true
+	if !msg.Silent && store != nil {
+		settings, _ := store.get()
+		msg.Silent = settings.Message.Mode != profile.SoundModeDefault
 	}
 	if w.showNotify == nil && !mygo.NotificationsSupported() {
 		return errors.New("notifikasi sistem tidak tersedia")

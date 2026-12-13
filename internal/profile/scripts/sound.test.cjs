@@ -102,6 +102,23 @@ test('passes WhatsApp audio through untouched when mode is default', async () =>
   assert.deepEqual(playCalls, [msg]);
 });
 
+test('each profile applies its own message and call volumes to WhatsApp tones', async () => {
+  const a = setup({ message: { volume: 25 }, call: { volume: 65 } });
+  const b = setup({ message: { volume: 80 }, call: { volume: 40 } });
+  const tones = async (page) => {
+    const msg = page.makeAudio(DEFAULT_MSG);
+    const ring = page.makeAudio(CALL_RING, { loop: true });
+    await Promise.all([msg.play(), ring.play()]);
+    msg.dispatchEvent(new Event('ended'));
+    return [msg.volume, ring.volume];
+  };
+  assert.deepEqual(await tones(a), [0.25, 0.65]);
+  assert.deepEqual(await tones(b), [0.8, 0.4]);
+  a.window.__workspaceApplyNotificationSounds({ call: { volume: 15 } });
+  assert.deepEqual(await tones(a), [0.25, 0.15]);
+  assert.deepEqual(await tones(b), [0.8, 0.4]);
+});
+
 test('replaces incoming message chime with custom audio and respects non-WhatsApp hosts', async () => {
   const { makeAudio, playCalls, createdBlobs } = setup({
     message: { mode: 'custom', dataUrl: CUSTOM_MSG, volume: 80 },

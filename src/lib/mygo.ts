@@ -76,6 +76,7 @@ export interface NotificationSoundChoice {
   fileName?: string;
   mimeType?: string;
   volume: number;
+  selection?: number;
 }
 
 export interface NotificationSoundSettings {
@@ -83,6 +84,11 @@ export interface NotificationSoundSettings {
   call: NotificationSoundChoice;
   volumes: Record<string, number>;
   stickerVolume?: number;
+}
+
+export interface NotificationSoundUpdate {
+  profileId: string;
+  settings: NotificationSoundSettings;
 }
 
 export interface State {
@@ -159,18 +165,13 @@ export const Workspace = {
    * stored in the profile, so every later download uses it.
    */
   chooseDownloadDirectory: bind<[], string>("Workspace.ChooseDownloadDirectory", () => []),
-  /**
-   * ChooseNotificationSound opens a file picker to import a custom audio file for
-   * incoming messages ("message") or incoming calls ("call").
-   */
-  chooseNotificationSound: bind<[string], NotificationSoundSettings>("Workspace.ChooseNotificationSound", (kind: string) => [kind]),
+  /** ChooseNotificationSound stages a choice for preview without changing playback. */
+  chooseNotificationSound: bind<[string, string], NotificationSoundChoice>("Workspace.ChooseNotificationSound", (id: string, kind: string) => [id, kind]),
   /**
    * ClearCache clears the downloaded web content of the active profile only.
    * Cookies, local storage and IndexedDB are kept, so the tab reopens signed in.
    */
   clearCache: bind<[], void>("Workspace.ClearCache", () => []),
-  /** ClearNotificationSound removes a custom audio file and restores the default sound. */
-  clearNotificationSound: bind<[string], NotificationSoundSettings>("Workspace.ClearNotificationSound", (kind: string) => [kind]),
   /** ConfirmDownload accepts or cancels a pending download prompt. */
   confirmDownload: bind<[string, boolean, string, string], void>("Workspace.ConfirmDownload", (id: string, accept: boolean, dir: string, name: string) => [id, accept, dir, name]),
   create: bind<[string], State>("Workspace.Create", (name: string) => [name]),
@@ -197,8 +198,8 @@ export const Workspace = {
   downloads: bind<[], DownloadItem[]>("Workspace.Downloads", () => []),
   /** GetDND returns the saved Do Not Disturb settings. */
   getDND: bind<[], DNDSettings>("Workspace.GetDND", () => []),
-  /** GetNotificationSounds returns the workspace notification sound configuration. */
-  getNotificationSounds: bind<[], NotificationSoundSettings>("Workspace.GetNotificationSounds", () => []),
+  /** GetNotificationSounds returns one profile's message, call and playback settings. */
+  getNotificationSounds: bind<[string], NotificationSoundSettings>("Workspace.GetNotificationSounds", (id: string) => [id]),
   /** ImportUserscripts opens a file picker for .user.js/.js files and imports them. */
   importUserscripts: bind<[], Userscript[]>("Workspace.ImportUserscripts", () => []),
   /** InstallExampleUserscript installs a bundled example userscript for WhatsApp Web. */
@@ -214,8 +215,8 @@ export const Workspace = {
    * is the only place the real devices exist.
    */
   mediaDevices: bind<[], MediaSettings>("Workspace.MediaDevices", () => []),
-  /** NotificationSoundPreview returns a data URL for testing the saved custom audio file. */
-  notificationSoundPreview: bind<[string], string>("Workspace.NotificationSoundPreview", (kind: string) => [kind]),
+  /** NotificationSoundPreview reads the saved tone or an unapplied file choice. */
+  notificationSoundPreview: bind<[string, string, number], string>("Workspace.NotificationSoundPreview", (id: string, kind: string, selection: number) => [id, kind, selection]),
   /**
    * OpenDevTools opens the web inspector of the active profile, also in builds
    * made for release.
@@ -259,8 +260,8 @@ export const Workspace = {
    * every call it makes, popups included, uses it.
    */
   setMediaDevices: bind<[string, string], void>("Workspace.SetMediaDevices", (audioID: string, videoID: string) => [audioID, videoID]),
-  /** SetNotificationSounds saves and applies notification sound settings to all profiles. */
-  setNotificationSounds: bind<[NotificationSoundSettings], void>("Workspace.SetNotificationSounds", (settings: NotificationSoundSettings) => [settings]),
+  /** SetNotificationSounds commits the draft only when the user presses Apply. */
+  setNotificationSounds: bind<[string, NotificationSoundSettings], NotificationSoundSettings>("Workspace.SetNotificationSounds", (id: string, settings: NotificationSoundSettings) => [id, settings]),
   /** SetTheme applies the workspace theme to all WhatsApp profiles. */
   setTheme: bind<[string], void>("Workspace.SetTheme", (theme: string) => [theme]),
   /** SetUserscriptEnabled toggles whether a userscript runs in WhatsApp profiles. */
@@ -293,8 +294,7 @@ export const events = {
   downloadUpdated: event<DownloadItem>("downloadUpdated"),
   /** DownloadPrompted asks the UI to confirm or cancel an incoming download. */
   downloadPrompted: event<DownloadPrompt>("downloadPrompted"),
-  /** NotificationSoundsChanged notifies the UI when notification sound settings change. */
-  notificationSoundsChanged: event<NotificationSoundSettings>("notificationSoundsChanged"),
+  notificationSoundsChanged: event<NotificationSoundUpdate>("notificationSoundsChanged"),
   /** UpdateAvailable notifies the UI when a startup check finds a newer version. */
   updateAvailable: event<UpdateInfo>("updateAvailable"),
   /** UpdateProgressChanged notifies the UI during in-app update download and install. */

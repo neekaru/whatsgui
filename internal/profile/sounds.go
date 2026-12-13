@@ -50,17 +50,19 @@ type NotificationSoundChoice struct {
 	FileName string `json:"fileName,omitempty"`
 	MimeType string `json:"mimeType,omitempty"`
 	Volume   int    `json:"volume"`
+	// Selection identifies an unapplied native file choice. Normalization drops it.
+	Selection int `json:"selection,omitempty"`
 }
 
 // DefaultVolume is the playback volume (percent) used when a key has no value.
 const DefaultVolume = 100
 
-// NotificationSoundSettings stores the workspace's notification audio choices.
+// NotificationSoundSettings stores one profile's notification audio choices.
 type NotificationSoundSettings struct {
 	Message NotificationSoundChoice `json:"message"`
 	Call    NotificationSoundChoice `json:"call"`
 	// Volumes holds the playback volume (percent, 0 = mute) of each in-page
-	// audio source. It shares this persisted workspace-wide audio settings file
+	// audio source. It shares the profile's persisted audio settings file
 	// with the notification sounds. A new volume is one default in
 	// DefaultVolumes, one target in the preload `volumes` section, and one row in
 	// VolumeSettings.svelte.
