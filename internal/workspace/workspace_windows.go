@@ -23,9 +23,10 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/egoist/mygo"
 	"whatsappgui-new/internal/profile"
 	"whatsappgui-new/internal/win32"
+
+	"github.com/egoist/mygo"
 )
 
 type Tab struct {

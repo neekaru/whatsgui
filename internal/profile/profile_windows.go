@@ -31,6 +31,7 @@ const EnvProfileData = "WHATSAPP_PROFILE_DATA"
 // preloadScript runs in every WhatsApp page: the main window and call popups.
 // Appearance, sound and sticker-volume state are seeded by preload() before
 // WhatsApp boots. Sections are delimited by `// --- <script>.js ---` markers.
+//
 //go:embed scripts/preload.js
 var preloadScript string
 
@@ -80,9 +81,9 @@ func Run(name string) error {
 	defer cancel()
 	defer os.Stdin.Close()
 	sounds := NotificationSoundsPayload{
-		Message:       NotificationSoundChannel{Mode: SoundModeDefault, Preset: MessageSoundPresets[0], Volume: 100},
-		Call:          NotificationSoundChannel{Mode: SoundModeDefault, Preset: CallSoundPresets[0], Volume: 100},
-		Volumes:       DefaultVolumes(),
+		Message: NotificationSoundChannel{Mode: SoundModeDefault, Preset: MessageSoundPresets[0], Volume: 100},
+		Call:    NotificationSoundChannel{Mode: SoundModeDefault, Preset: CallSoundPresets[0], Volume: 100},
+		Volumes: DefaultVolumes(),
 	}
 	if start.Sounds != nil {
 		sounds = *start.Sounds
