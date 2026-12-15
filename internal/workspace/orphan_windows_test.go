@@ -48,7 +48,8 @@ func TestOrphanBrowserCleanup(t *testing.T) {
 	}
 
 	dir := t.TempDir()
-	webview := filepath.Join(dir, "profile", "WebView2")
+	profileDir := filepath.Join(dir, "profile with spaces")
+	webview := filepath.Join(profileDir, "WebView2")
 	base := filepath.Join(webview, "EBWebView", "Default")
 	locked := filepath.Join(base, "Cache", "journal.baj")
 	cookie := filepath.Join(base, "Network", "Cookies")
@@ -125,7 +126,7 @@ func TestOrphanBrowserCleanup(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer process.Kill()
-	if err := clearProfileCache(filepath.Join(dir, "profile"), "orphan-test"); err != nil {
+	if err := clearProfileCache(profileDir, "orphan-test"); err != nil {
 		t.Fatalf("cache still locked: %v", err)
 	}
 	if data, err := os.ReadFile(cookie); err != nil || string(data) != "session" {

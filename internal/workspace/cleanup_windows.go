@@ -1,15 +1,14 @@
 package workspace
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
-	"syscall"
+	"strings"
 	"time"
+	"unsafe"
 
 	"golang.org/x/sys/windows"
 )
@@ -70,31 +69,107 @@ func fileBusy(err error) bool {
 }
 
 func stopOrphanBrowser(dataDir, name string) error {
-	const script = `$ErrorActionPreference = 'Stop'
-$processes = @(Get-CimInstance Win32_Process)
-$profile = $env:WHATSAPP_PROFILE_NAME
-$hostPattern = '(?:^|\s)--profile\s+"?' + [regex]::Escape($profile) + '"?(?:\s|$)'
-if ($processes | Where-Object { $_.CommandLine -match $hostPattern }) {
-  throw 'Profil masih digunakan oleh proses lain'
-}
-foreach ($process in $processes) {
-  if ($process.Name -ine 'msedgewebview2.exe' -or $process.CommandLine -match '(?:^|\s)--type=') { continue }
-  $match = [regex]::Match($process.CommandLine, '(?:^|\s)(?:"--user-data-dir=([^"]+)"|--user-data-dir=(?:"([^"]+)"|(\S+)))')
-  if (!$match.Success) { continue }
-  $path = if ($match.Groups[1].Success) { $match.Groups[1].Value } elseif ($match.Groups[2].Success) { $match.Groups[2].Value } else { $match.Groups[3].Value }
-  $root = $env:WHATSAPP_PROFILE_CLEANUP.TrimEnd('\')
-  if (![string]::Equals($path.TrimEnd('\'), $root, [StringComparison]::OrdinalIgnoreCase) -and
-      ![string]::Equals($path.TrimEnd('\'), ($root + '\EBWebView'), [StringComparison]::OrdinalIgnoreCase)) { continue }
-  if ($processes | Where-Object { $_.ProcessId -eq $process.ParentProcessId }) { continue }
-  Stop-Process -Id $process.ProcessId -Force -ErrorAction SilentlyContinue
-}`
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, "powershell.exe", "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", script)
-	cmd.Env = append(os.Environ(), "WHATSAPP_PROFILE_CLEANUP="+dataDir, "WHATSAPP_PROFILE_NAME="+name)
-	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
-	if output, err := cmd.CombinedOutput(); err != nil {
-		return fmt.Errorf("menutup browser profil lama: %w: %s", err, output)
+	snapshotTime := time.Now().UnixNano()
+	snapshot, err := windows.CreateToolhelp32Snapshot(windows.TH32CS_SNAPPROCESS, 0)
+	if err != nil {
+		return fmt.Errorf("mendaftar proses Windows: %w", err)
+	}
+	defer windows.CloseHandle(snapshot)
+
+	pids := make(map[uint32]struct{})
+	var browsers []struct{ pid, parent uint32 }
+	var entry windows.ProcessEntry32
+	entry.Size = uint32(unsafe.Sizeof(entry))
+	for err = windows.Process32First(snapshot, &entry); err == nil; err = windows.Process32Next(snapshot, &entry) {
+		pids[entry.ProcessID] = struct{}{}
+		if strings.EqualFold(windows.UTF16ToString(entry.ExeFile[:]), "msedgewebview2.exe") {
+			browsers = append(browsers, struct{ pid, parent uint32 }{entry.ProcessID, entry.ParentProcessID})
+		}
+	}
+	if !errors.Is(err, windows.ERROR_NO_MORE_FILES) {
+		return fmt.Errorf("mendaftar proses Windows: %w", err)
+	}
+
+	root := strings.TrimRight(dataDir, `\`)
+	profilePath := root + `\EBWebView`
+	checkedWorker := false
+	for _, browser := range browsers {
+		if _, alive := pids[browser.parent]; alive {
+			continue
+		}
+		process, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION|windows.PROCESS_TERMINATE|windows.SYNCHRONIZE, false, browser.pid)
+		if err != nil {
+			continue
+		}
+		defer windows.CloseHandle(process)
+
+		// Do not terminate a replacement process if the snapshot PID was reused.
+		var created, exited, kernel, user windows.Filetime
+		if err := windows.GetProcessTimes(process, &created, &exited, &kernel, &user); err != nil || created.Nanoseconds() > snapshotTime {
+			continue
+		}
+		path := browserDataPath(processArguments(process))
+		if !strings.EqualFold(path, root) && !strings.EqualFold(path, profilePath) {
+			continue
+		}
+		if !checkedWorker {
+			if profileWorkerRunning(pids, name) {
+				return errors.New("profil masih digunakan oleh proses lain")
+			}
+			checkedWorker = true
+		}
+		if err := windows.TerminateProcess(process, 1); err != nil {
+			if status, _ := windows.WaitForSingleObject(process, 0); status != windows.WAIT_OBJECT_0 {
+				return fmt.Errorf("menutup browser profil lama: %w", err)
+			}
+		}
 	}
 	return nil
+}
+
+func browserDataPath(args []string) string {
+	var path string
+	for _, arg := range args {
+		switch flag, value, _ := strings.Cut(arg, "="); flag {
+		case "--type":
+			return ""
+		case "--user-data-dir":
+			path = strings.TrimRight(value, `\`)
+		}
+	}
+	return path
+}
+
+func profileWorkerRunning(pids map[uint32]struct{}, name string) bool {
+	for pid := range pids {
+		process, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, pid)
+		if err != nil {
+			continue
+		}
+		args := processArguments(process)
+		windows.CloseHandle(process)
+		if len(args) == 2 && args[0] == "--profile" && strings.EqualFold(args[1], name) {
+			return true
+		}
+	}
+	return false
+}
+
+func processArguments(process windows.Handle) []string {
+	var size uint32
+	// Windows returns a UNICODE_STRING and its UTF-16 data in the same buffer.
+	const info = windows.ProcessCommandLineInformation
+	_ = windows.NtQueryInformationProcess(process, info, nil, 0, &size)
+	if uintptr(size) < unsafe.Sizeof(windows.NTUnicodeString{}) {
+		return nil
+	}
+	data := make([]byte, size)
+	if err := windows.NtQueryInformationProcess(process, info, unsafe.Pointer(&data[0]), size, nil); err != nil {
+		return nil
+	}
+	args, err := windows.DecomposeCommandLine((*windows.NTUnicodeString)(unsafe.Pointer(&data[0])).String())
+	if err != nil || len(args) == 0 {
+		return nil
+	}
+	return args[1:]
 }
