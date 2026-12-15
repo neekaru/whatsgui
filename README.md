@@ -12,8 +12,9 @@ Svelte 5 + Bits UI render the shell.
   *Pengaturan → Tampilan* to color each tab. The toolbar follows the active
   profile. WhatsApp keeps its own light or dark theme.
 - **Tray** — closing the window hides it to the tray; profiles keep counting
-  messages. Menu: *Buka WhatsApp*, unread total, *Jangan Ganggu* (Do Not
-  Disturb, with an optional daily local-time window), *Keluar*.
+  messages. Left-click the tray icon to reopen the window. Right-click for
+  *Buka WhatsApp*, unread total, *Jangan Ganggu* (Do Not Disturb, with an
+  optional daily local-time window), and *Keluar*.
 - **Notifications** — photo notifications and separate message and call sounds
   for each profile. Message sounds play one at a time without delaying pop-ups
   or calls. Do Not Disturb still applies to all profiles.

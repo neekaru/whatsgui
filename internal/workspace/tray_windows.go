@@ -62,6 +62,7 @@ func (w *Workspace) setupTray() {
 		WorkerError.Emit(w.window, "Tray tidak tersedia: "+err.Error())
 		return
 	}
+	tray.OnClick(w.showWindow)
 	w.tray.mu.Lock()
 	w.tray.icon, w.tray.menu = tray, menu
 	w.tray.mu.Unlock()
