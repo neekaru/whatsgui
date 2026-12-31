@@ -33,6 +33,8 @@ type Tab struct {
 	ID   string `json:"id"`
 	Name string `json:"name"`
 	Icon string `json:"icon,omitempty"`
+	// Theme overrides the app's theme for this profile only: "", light or dark.
+	Theme string `json:"theme,omitempty"`
 	// Unread is WhatsApp's aggregate of the chats with unread messages, as
 	// its page title reports them. It is runtime state: loading tabs.json
 	// clears it, so a count from the last run never shows.
@@ -47,8 +49,17 @@ type State struct {
 // FeatureSettings are optional behaviours the workspace applies to every
 // profile. They live in features.json beside tabs.json.
 type FeatureSettings struct {
-	UndoSend      bool `json:"undoSend"`
-	SortDownloads bool `json:"sortDownloads"`
+	UndoSend         bool   `json:"undoSend"`
+	SortDownloads    bool   `json:"sortDownloads"`
+	PrivacyBlur      bool   `json:"privacyBlur"`
+	FocusMode        bool   `json:"focusMode"`
+	HideMutedStatus  bool   `json:"hideMutedStatus"`
+	WebRTCShield     bool   `json:"webRTCShield"`
+	AutoCleanupCache bool   `json:"autoCleanupCache"`
+	DisableGpu       bool   `json:"disableGpu"`
+	ProcessPerSite   bool   `json:"processPerSite"`
+	ShowShortcut     string `json:"showShortcut"`
+	Proxy            string `json:"proxy"`
 }
 
 type Bounds struct {
@@ -120,15 +131,17 @@ type Workspace struct {
 	previewMu        sync.Mutex
 	// dlMu guards the downloads of every profile, which the profile readers
 	// update without waiting for mu.
-	dlMu            sync.Mutex
-	downloadItems   map[string]DownloadItem
-	downloadDirs    map[string]string
-	downloadPrompts map[string]DownloadPrompt
-	userscripts     *userscriptStore
-	sounds          map[string]*notificationSoundStore
-	updater         *updaterState
-	features        FeatureSettings
-	featuresFile    string
+	dlMu               sync.Mutex
+	downloadItems      map[string]DownloadItem
+	downloadDirs       map[string]string
+	downloadPrompts    map[string]DownloadPrompt
+	userscripts        *userscriptStore
+	sounds             map[string]*notificationSoundStore
+	updater            *updaterState
+	features           FeatureSettings
+	featuresFile       string
+	safeMode           bool
+	shortcutRegistered string
 }
 
 func openWorkspace() (*Workspace, error) {
@@ -158,6 +171,7 @@ func openWorkspace() (*Workspace, error) {
 		sounds:       make(map[string]*notificationSoundStore),
 		updater:      newUpdaterState(),
 		featuresFile: filepath.Join(dir, "features.json"),
+		safeMode:     slices.Contains(os.Args[1:], "--safe-mode"),
 	}
 	if data, err := os.ReadFile(w.featuresFile); err == nil {
 		if err := json.Unmarshal(data, &w.features); err != nil {
@@ -409,6 +423,19 @@ func (w *Workspace) OpenExternalURL(rawURL string) error {
 	return mygo.Shell.OpenExternal(profile.StripTrackingParams(parsed.String()))
 }
 
+// featureCommand builds the profile command that carries the feature toggles.
+func featureCommand(f FeatureSettings) profile.Command {
+	return profile.Command{
+		Action:          "features",
+		UndoSend:        f.UndoSend,
+		SortDownloads:   f.SortDownloads,
+		PrivacyBlur:     f.PrivacyBlur,
+		FocusMode:       f.FocusMode,
+		HideMutedStatus: f.HideMutedStatus,
+		WebRTCShield:    f.WebRTCShield,
+	}
+}
+
 // Features returns the saved feature toggles.
 func (w *Workspace) Features() FeatureSettings {
 	w.mu.Lock()
@@ -419,6 +446,11 @@ func (w *Workspace) Features() FeatureSettings {
 // SetFeatures saves the feature toggles and pushes them to every running
 // profile.
 func (w *Workspace) SetFeatures(next FeatureSettings) error {
+	next.ShowShortcut = strings.TrimSpace(next.ShowShortcut)
+	next.Proxy = strings.TrimSpace(next.Proxy)
+	if next.Proxy != "" && !validProxy(next.Proxy) {
+		return errors.New("proxy harus berbentuk host:port atau http://host:port / socks5://host:port")
+	}
 	w.mu.Lock()
 	previous := w.features
 	w.features = next
@@ -434,8 +466,12 @@ func (w *Workspace) SetFeatures(next FeatureSettings) error {
 		w.mu.Unlock()
 		return err
 	}
-	cmd := profile.Command{Action: "features", UndoSend: next.UndoSend, SortDownloads: next.SortDownloads}
+	cmd := featureCommand(next)
 	w.mu.Lock()
+	if w.safeMode {
+		cmd = featureCommand(FeatureSettings{})
+		cmd.SafeMode = true
+	}
 	procs := make([]*profileProcess, 0, len(w.processes))
 	for _, p := range w.processes {
 		procs = append(procs, p)
@@ -444,7 +480,47 @@ func (w *Workspace) SetFeatures(next FeatureSettings) error {
 	for _, p := range procs {
 		_ = w.sendCommand(p, cmd)
 	}
+	w.applyGlobalShortcut()
 	return nil
+}
+
+// applyGlobalShortcut registers or replaces the show-window shortcut. It is
+// called from WhenReady at startup and from SetFeatures afterwards; calls
+// before the app is ready are ignored because Register panics on main then
+// (WhenReady registers the saved value once it fires).
+func (w *Workspace) applyGlobalShortcut() {
+	if !mygo.App.IsReady() {
+		return
+	}
+	w.mu.Lock()
+	acc := w.features.ShowShortcut
+	previous := w.shortcutRegistered
+	safe := w.safeMode
+	w.mu.Unlock()
+	if safe {
+		acc = ""
+	}
+	if acc == previous {
+		return
+	}
+	if previous != "" {
+		mygo.GlobalShortcut.Unregister(previous)
+	}
+	w.mu.Lock()
+	w.shortcutRegistered = ""
+	w.mu.Unlock()
+	if acc == "" {
+		return
+	}
+	if err := mygo.GlobalShortcut.Register(acc, w.showWindow); err != nil {
+		if w.window != nil && !w.window.IsDestroyed() {
+			WorkerError.Emit(w.window, "Shortcut global tidak dapat didaftarkan: "+err.Error())
+		}
+		return
+	}
+	w.mu.Lock()
+	w.shortcutRegistered = acc
+	w.mu.Unlock()
 }
 
 // SetTheme applies the workspace theme to all WhatsApp profiles.
@@ -456,12 +532,46 @@ func (w *Workspace) SetTheme(theme string) error {
 	defer w.mu.Unlock()
 	w.theme = theme
 	var errs []error
-	for _, p := range w.processes {
+	for id, p := range w.processes {
+		if i := w.index(id); i >= 0 && w.data.Tabs[i].Theme != "" {
+			continue
+		}
 		if err := w.sendCommand(p, profile.Command{Action: "theme", Theme: theme}); err != nil {
 			errs = append(errs, err)
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// SetProfileTheme sets or clears one profile's WhatsApp theme override and
+// applies it immediately to the running profile.
+func (w *Workspace) SetProfileTheme(id, theme string) (State, error) {
+	if theme != "" && theme != profile.ThemeLight && theme != profile.ThemeDark {
+		return State{}, errors.New("tema profil harus light atau dark")
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	i := w.index(id)
+	if i < 0 {
+		return State{}, errors.New("tab tidak ditemukan")
+	}
+	w.data.Tabs[i].Theme = theme
+	if err := w.save(w.data); err != nil {
+		return State{}, err
+	}
+	effective := theme
+	if effective == "" {
+		effective = w.theme
+	}
+	if effective == "" {
+		effective = profile.ThemeSystem
+	}
+	if p := w.processes[id]; p != nil {
+		if err := w.sendCommand(p, profile.Command{Action: "theme", Theme: effective}); err != nil {
+			return w.snapshot(), err
+		}
+	}
+	return w.snapshot(), nil
 }
 
 func (w *Workspace) Create(name string) (State, error) {
@@ -824,8 +934,12 @@ func (w *Workspace) beginProfile(id string) (*profileProcess, error) {
 	// The profile root routes WebView2, downloads and settings under profiles/<id>;
 	// the worker's --profile name stays stable for single-instance identity.
 	root := w.profileDir(id)
+	features := w.features
+	if w.safeMode {
+		features = FeatureSettings{}
+	}
 	cmd.Env = append(os.Environ(),
-		"WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--autoplay-policy=no-user-gesture-required",
+		"WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS="+browserArguments(features),
 		profile.EnvProfileData+"="+root,
 	)
 	input, err := cmd.StdinPipe()
@@ -861,14 +975,21 @@ func (w *Workspace) beginProfile(id string) (*profileProcess, error) {
 		sp := store.payload()
 		soundPayload = &sp
 	}
-	if err := w.sendCommand(p, profile.Command{
-		Action:        "start",
-		Theme:         w.theme,
-		Userscripts:   payloads,
-		Sounds:        soundPayload,
-		UndoSend:      w.features.UndoSend,
-		SortDownloads: w.features.SortDownloads,
-	}); err != nil {
+	theme := w.theme
+	if i := w.index(id); i >= 0 && w.data.Tabs[i].Theme != "" {
+		theme = w.data.Tabs[i].Theme
+	}
+	if w.safeMode {
+		theme = profile.ThemeSystem
+		payloads = nil
+	}
+	startCommand := featureCommand(features)
+	startCommand.Action = "start"
+	startCommand.Theme = theme
+	startCommand.Userscripts = payloads
+	startCommand.Sounds = soundPayload
+	startCommand.SafeMode = w.safeMode
+	if err := w.sendCommand(p, startCommand); err != nil {
 		job.Close()
 		input.Close()
 		cmd.Wait()

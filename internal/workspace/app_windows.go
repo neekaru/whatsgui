@@ -12,6 +12,7 @@ func Run() error {
 		return err
 	}
 	mygo.Bind(workspace)
+	go workspace.autoPruneCaches()
 	mygo.App.OnSecondInstance(func([]string, string) {
 		workspace.showWindow()
 	})
@@ -52,6 +53,7 @@ func Run() error {
 		}()
 		win.Show()
 		workspace.setupTray()
+		workspace.applyGlobalShortcut()
 		go workspace.checkUpdatesOnStartup()
 	})
 	return mygo.App.Run()

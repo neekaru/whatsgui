@@ -20,7 +20,7 @@ func TestFeatureSettingsPersist(t *testing.T) {
 	if got := workspace.Features(); got != (FeatureSettings{}) {
 		t.Fatalf("default features = %+v, want zero", got)
 	}
-	want := FeatureSettings{UndoSend: true, SortDownloads: true}
+	want := FeatureSettings{UndoSend: true, SortDownloads: true, ShowShortcut: "CmdOrCtrl+Shift+W"}
 	if err := workspace.SetFeatures(want); err != nil {
 		t.Fatal(err)
 	}

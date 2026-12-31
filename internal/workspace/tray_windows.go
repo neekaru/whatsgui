@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"image"
 	"image/color"
+	"image/draw"
 	"image/png"
 	"os"
 	"path/filepath"
@@ -23,10 +24,12 @@ type trayState struct {
 	// about a schedule boundary exactly once.
 	active bool
 
-	icon   *mygo.Tray
-	menu   *mygo.Menu
-	unread int
-	stop   chan struct{}
+	icon     *mygo.Tray
+	menu     *mygo.Menu
+	unread   int
+	baseIcon []byte
+	badge    bool
+	stop     chan struct{}
 	// loadErr is a dnd.json that could not be read; the defaults are used.
 	loadErr error
 }
@@ -64,7 +67,7 @@ func (w *Workspace) setupTray() {
 	}
 	tray.OnClick(w.showWindow)
 	w.tray.mu.Lock()
-	w.tray.icon, w.tray.menu = tray, menu
+	w.tray.icon, w.tray.menu, w.tray.baseIcon = tray, menu, icon
 	w.tray.mu.Unlock()
 	w.refreshTray()
 	go w.watchDND()
@@ -153,10 +156,20 @@ func (w *Workspace) setUnread(id string, count int) {
 // refreshTray shows the total in the tooltip and the menu.
 func (w *Workspace) refreshTray() {
 	w.tray.mu.Lock()
-	tray, menu, total := w.tray.icon, w.tray.menu, w.tray.unread
+	tray, menu, total, base := w.tray.icon, w.tray.menu, w.tray.unread, w.tray.baseIcon
+	show := total > 0
+	redraw := base != nil && show != w.tray.badge
+	if redraw {
+		w.tray.badge = show
+	}
 	w.tray.mu.Unlock()
 	if tray == nil {
 		return
+	}
+	if redraw {
+		if icon, err := trayIconWithBadge(base, show); err == nil {
+			_ = tray.SetIcon(icon, false)
+		}
 	}
 	tray.SetToolTip(trayTip(total))
 	if item := menu.ItemByID("unread"); item != nil {
@@ -179,6 +192,39 @@ func unreadLabel(total int) string {
 		return "Tidak ada pesan belum dibaca"
 	}
 	return fmt.Sprintf("%d pesan belum dibaca", total)
+}
+
+// trayIconWithBadge overlays a red unread dot in the bottom-right corner.
+func trayIconWithBadge(base []byte, show bool) ([]byte, error) {
+	if !show {
+		return base, nil
+	}
+	src, err := png.Decode(bytes.NewReader(base))
+	if err != nil {
+		return nil, err
+	}
+	bounds := src.Bounds()
+	size := min(bounds.Dx(), bounds.Dy())
+	dst := image.NewNRGBA(image.Rect(0, 0, size, size))
+	draw.Draw(dst, dst.Bounds(), src, bounds.Min, draw.Src)
+	cx, cy := size-12, size-12
+	for y := range size {
+		for x := range size {
+			dx, dy := x-cx, y-cy
+			d := dx*dx + dy*dy
+			switch {
+			case d <= 12*12:
+				dst.SetNRGBA(x, y, color.NRGBA{R: 229, G: 57, B: 53, A: 255})
+			case d <= 15*15:
+				dst.SetNRGBA(x, y, color.NRGBA{R: 255, G: 255, B: 255, A: 255})
+			}
+		}
+	}
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, dst); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
 }
 
 // trayIcon reads the app's icon and shrinks it to the notification area's size:

@@ -48,7 +48,14 @@ function page({ withSendButton = true } = {}) {
     querySelectorAll: () => [],
     createElement: () => element(),
   };
-  const window = { addEventListener: () => {}, __workspaceFeatures: { undoSend: true } };
+  const window = { addEventListener: () => {} };
+  const listeners = [];
+  window.__workspaceFeatures = { undoSend: true };
+  window.__workspaceFeatureListeners = listeners;
+  window.__workspaceApplyFeatures = (next) => {
+    Object.assign(window.__workspaceFeatures, next || {});
+    for (const fn of listeners) fn(window.__workspaceFeatures);
+  };
   window.top = window;
   class FakeKeyboardEvent {
     constructor(type, init) { Object.assign(this, init, { type }); }

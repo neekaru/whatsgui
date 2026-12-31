@@ -56,7 +56,28 @@ type worker struct {
 	retryTimer       *time.Timer
 	retryCount       int
 	featuresMu       sync.Mutex
-	undoSend         bool
+	features         pageFeatures
+}
+
+// pageFeatures are the optional behaviours pushed into the page preload.
+type pageFeatures struct {
+	UndoSend        bool `json:"undoSend"`
+	PrivacyBlur     bool `json:"privacyBlur"`
+	FocusMode       bool `json:"focusMode"`
+	HideMutedStatus bool `json:"hideMutedStatus"`
+	WebRTCShield    bool `json:"webRTCShield"`
+	SafeMode        bool `json:"safeMode"`
+}
+
+func featuresFromCommand(cmd Command) pageFeatures {
+	return pageFeatures{
+		UndoSend:        cmd.UndoSend,
+		PrivacyBlur:     cmd.PrivacyBlur,
+		FocusMode:       cmd.FocusMode,
+		HideMutedStatus: cmd.HideMutedStatus,
+		WebRTCShield:    cmd.WebRTCShield,
+		SafeMode:        cmd.SafeMode,
+	}
 }
 
 // reloadDelay is how long to wait before reloading a page that failed to load:
@@ -110,7 +131,7 @@ func Run(name string) error {
 	if start.Sounds != nil {
 		sounds = *start.Sounds
 	}
-	w := &worker{conn: conn, pages: map[*mygo.Page]struct{}{}, ctx: ctx, theme: start.Theme, sounds: sounds, userscripts: start.Userscripts, name: name, undoSend: start.UndoSend}
+	w := &worker{conn: conn, pages: map[*mygo.Page]struct{}{}, ctx: ctx, theme: start.Theme, sounds: sounds, userscripts: start.Userscripts, name: name, features: featuresFromCommand(start)}
 	// Keep the process identity stable while routing all data to one root.
 	mygo.App.SetName(name)
 	root := os.Getenv(EnvProfileData)
@@ -294,7 +315,7 @@ func (w *worker) readCommands(cancel context.CancelFunc) {
 			}
 		case "features":
 			w.featuresMu.Lock()
-			w.undoSend = cmd.UndoSend
+			w.features = featuresFromCommand(cmd)
 			w.featuresMu.Unlock()
 			w.downloads.setSortByType(cmd.SortDownloads)
 			go w.applyFeatures()
@@ -384,7 +405,6 @@ func (w *worker) preload() string {
 	if theme == "" {
 		theme = ThemeSystem
 	}
-	value, _ := json.Marshal(theme)
 	gmSnapshot := "{}"
 	if w.gm != nil {
 		gmSnapshot = w.gm.snapshotJSON()
@@ -393,15 +413,20 @@ func (w *worker) preload() string {
 	soundsJSON, _ := json.Marshal(w.sounds.ForPage())
 	w.soundsMu.Unlock()
 	w.featuresMu.Lock()
-	undoSend := w.undoSend
+	features := w.features
 	w.featuresMu.Unlock()
-	undoJSON, _ := json.Marshal(undoSend)
+	featuresJSON, _ := json.Marshal(features)
+	appearanceJSON, _ := json.Marshal(struct {
+		Theme       string `json:"theme"`
+		PrivacyBlur bool   `json:"privacyBlur"`
+		FocusMode   bool   `json:"focusMode"`
+	}{Theme: theme, PrivacyBlur: features.PrivacyBlur && !features.SafeMode, FocusMode: features.FocusMode && !features.SafeMode})
 	var out strings.Builder
-	out.WriteString("window.__workspaceAppearance = {theme: ")
-	out.Write(value)
-	out.WriteString("};\nwindow.__workspaceFeatures = {undoSend: ")
-	out.Write(undoJSON)
-	out.WriteString("};\nwindow.__workspaceNotificationSounds = ")
+	out.WriteString("window.__workspaceAppearance = ")
+	out.Write(appearanceJSON)
+	out.WriteString(";\nwindow.__workspaceFeatures = ")
+	out.Write(featuresJSON)
+	out.WriteString(";\nwindow.__workspaceNotificationSounds = ")
 	out.Write(soundsJSON)
 	out.WriteString(";\nwindow.__workspaceGMStorage = ")
 	out.WriteString(gmSnapshot)
@@ -438,10 +463,14 @@ func (w *worker) applySounds() {
 // applyFeatures pushes the feature toggles to every page of the profile.
 func (w *worker) applyFeatures() {
 	w.featuresMu.Lock()
-	undoSend := w.undoSend
+	features := w.features
 	w.featuresMu.Unlock()
-	undoJSON, _ := json.Marshal(undoSend)
-	w.evalPages("window.__workspaceApplyFeatures?.({undoSend: " + string(undoJSON) + "})")
+	featuresJSON, _ := json.Marshal(features)
+	appearanceJSON, _ := json.Marshal(struct {
+		PrivacyBlur bool `json:"privacyBlur"`
+		FocusMode   bool `json:"focusMode"`
+	}{PrivacyBlur: features.PrivacyBlur && !features.SafeMode, FocusMode: features.FocusMode && !features.SafeMode})
+	w.evalPages("window.__workspaceApplyFeatures?.(" + string(featuresJSON) + ");window.__workspaceApplyAppearance?.(" + string(appearanceJSON) + ");")
 }
 
 // evalPages evaluates script in every page this worker owns, ignoring pages

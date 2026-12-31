@@ -65,19 +65,24 @@ type MediaDevice struct {
 
 // Command is a request from the workspace process over the private pipe.
 type Command struct {
-	Action        string                     `json:"action"`
-	ID            string                     `json:"id"`
-	Token         string                     `json:"token"`
-	AudioID       string                     `json:"audioId"`
-	VideoID       string                     `json:"videoId"`
-	Theme         string                     `json:"theme"`
-	Dir           string                     `json:"dir"`
-	Name          string                     `json:"name,omitempty"`
-	Accept        bool                       `json:"accept,omitempty"`
-	Userscripts   []UserscriptPayload        `json:"userscripts,omitempty"`
-	Sounds        *NotificationSoundsPayload `json:"sounds,omitempty"`
-	UndoSend      bool                       `json:"undoSend,omitempty"`
-	SortDownloads bool                       `json:"sortDownloads,omitempty"`
+	Action          string                     `json:"action"`
+	ID              string                     `json:"id"`
+	Token           string                     `json:"token"`
+	AudioID         string                     `json:"audioId"`
+	VideoID         string                     `json:"videoId"`
+	Theme           string                     `json:"theme"`
+	Dir             string                     `json:"dir"`
+	Name            string                     `json:"name,omitempty"`
+	Accept          bool                       `json:"accept,omitempty"`
+	Userscripts     []UserscriptPayload        `json:"userscripts,omitempty"`
+	Sounds          *NotificationSoundsPayload `json:"sounds,omitempty"`
+	UndoSend        bool                       `json:"undoSend,omitempty"`
+	SortDownloads   bool                       `json:"sortDownloads,omitempty"`
+	PrivacyBlur     bool                       `json:"privacyBlur,omitempty"`
+	FocusMode       bool                       `json:"focusMode,omitempty"`
+	HideMutedStatus bool                       `json:"hideMutedStatus,omitempty"`
+	WebRTCShield    bool                       `json:"webRTCShield,omitempty"`
+	SafeMode        bool                       `json:"safeMode,omitempty"`
 }
 
 // One reader owns stdin; the encoder is shared by page callbacks and bound methods.

@@ -60,6 +60,15 @@ export interface DownloadPrompt {
 export interface FeatureSettings {
   undoSend: boolean;
   sortDownloads: boolean;
+  privacyBlur: boolean;
+  focusMode: boolean;
+  hideMutedStatus: boolean;
+  webRTCShield: boolean;
+  autoCleanupCache: boolean;
+  disableGpu: boolean;
+  processPerSite: boolean;
+  showShortcut: string;
+  proxy: string;
 }
 
 /** MediaDevice is a microphone or camera of the profile. */
@@ -109,6 +118,8 @@ export interface Tab {
   id: string;
   name: string;
   icon?: string;
+  /** Theme overrides the app's theme for this profile only: "", light or dark. */
+  theme?: string;
   /**
    * Unread is WhatsApp's aggregate of the chats with unread messages, as
    * its page title reports them. It is runtime state: loading tabs.json
@@ -163,6 +174,8 @@ export const Workspace = {
   activate: bind<[string], State>("Workspace.Activate", (id: string) => [id]),
   /** AppVersion returns the running application version string. */
   appVersion: bind<[], string>("Workspace.AppVersion", () => []),
+  /** CacheSize returns the total size of the cache directories of every profile. */
+  cacheSize: bind<[], number>("Workspace.CacheSize", () => []),
   /**
    * CheckForUpdates checks for a newer release via MyGo's signed updater when
    * configured, falling back to the public GitHub Releases API.
@@ -193,6 +206,11 @@ export const Workspace = {
   dndActive: bind<[], boolean>("Workspace.DNDActive", () => []),
   /** DeleteUserscript deletes a userscript file from the workspace. */
   deleteUserscript: bind<[string], Userscript[]>("Workspace.DeleteUserscript", (id: string) => [id]),
+  /**
+   * Diagnostics returns a copyable summary of the running app without any chat
+   * content: version, platform, paths, feature toggles and memory use.
+   */
+  diagnostics: bind<[], string>("Workspace.Diagnostics", () => []),
   /**
    * DownloadDirectory is the folder the active profile saves downloads to, or
    * "" while the profile has not reported it yet.
@@ -278,6 +296,11 @@ export const Workspace = {
   setMediaDevices: bind<[string, string], void>("Workspace.SetMediaDevices", (audioID: string, videoID: string) => [audioID, videoID]),
   /** SetNotificationSounds commits the draft only when the user presses Apply. */
   setNotificationSounds: bind<[string, NotificationSoundSettings], NotificationSoundSettings>("Workspace.SetNotificationSounds", (id: string, settings: NotificationSoundSettings) => [id, settings]),
+  /**
+   * SetProfileTheme sets or clears one profile's WhatsApp theme override and
+   * applies it immediately to the running profile.
+   */
+  setProfileTheme: bind<[string, string], State>("Workspace.SetProfileTheme", (id: string, theme: string) => [id, theme]),
   /** SetTheme applies the workspace theme to all WhatsApp profiles. */
   setTheme: bind<[string], void>("Workspace.SetTheme", (theme: string) => [theme]),
   /** SetUserscriptEnabled toggles whether a userscript runs in WhatsApp profiles. */

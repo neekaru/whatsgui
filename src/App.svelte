@@ -95,7 +95,21 @@
   let updateChecking = $state(false);
   let updateProgress = $state<UpdateProgress | null>(null);
   let updateNotesOpen = $state(false);
-  let features = $state<FeatureSettings>({ undoSend: false, sortDownloads: false });
+  let features = $state<FeatureSettings>({
+    undoSend: false,
+    sortDownloads: false,
+    privacyBlur: false,
+    focusMode: false,
+    hideMutedStatus: false,
+    webRTCShield: false,
+    autoCleanupCache: false,
+    disableGpu: false,
+    processPerSite: false,
+    showShortcut: "",
+    proxy: "",
+  });
+  let cacheBytes = $state(0);
+  let diagnosticsCopied = $state(false);
 
   let view = $state<HTMLElement>();
   let tablist = $state<HTMLDivElement | null>(null);
@@ -375,7 +389,7 @@
     }
   }
 
-  async function setFeature(key: "undoSend" | "sortDownloads", value: boolean) {
+  async function setFeature(key: keyof FeatureSettings, value: boolean) {
     const next = { ...features, [key]: value };
     features = next;
     try {
@@ -384,6 +398,44 @@
       features = { ...next, [key]: !value };
       error = reason(e);
     }
+  }
+
+  async function setProfileTheme(value: string) {
+    if (!active) return;
+    try {
+      model = await Workspace.setProfileTheme(active.id, value);
+    } catch (e) {
+      error = reason(e);
+    }
+  }
+
+  async function setTextFeature(key: "showShortcut" | "proxy", value: string) {
+    const previous = features[key];
+    const next = { ...features, [key]: value.trim() };
+    features = next;
+    try {
+      await Workspace.setFeatures(next);
+    } catch (e) {
+      features = { ...next, [key]: previous };
+      error = reason(e);
+    }
+  }
+
+  async function copyDiagnostics() {
+    try {
+      const text = await Workspace.diagnostics();
+      await navigator.clipboard.writeText(text);
+      diagnosticsCopied = true;
+      setTimeout(() => (diagnosticsCopied = false), 2000);
+    } catch (e) {
+      error = reason(e);
+    }
+  }
+
+  function formatCacheBytes(bytes: number) {
+    if (bytes < 1024) return `${bytes} B`;
+    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+    return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
   }
 
   function setTheme(value: "system" | "light" | "dark") {
@@ -666,13 +718,15 @@
       }
       loading = false;
       try {
-        const [list, dir, pendingPrompts, ver, savedFeatures] = await Promise.all([
+        const [list, dir, pendingPrompts, ver, savedFeatures, cacheSize] = await Promise.all([
           Workspace.downloads(),
           Workspace.downloadDirectory(),
           Workspace.pendingDownloads(),
           Workspace.appVersion(),
           Workspace.features(),
+          Workspace.cacheSize(),
         ]);
+        if (typeof cacheSize === "number") cacheBytes = cacheSize;
         applyDownloads(list);
         if (dir) downloadDir = dir;
         if (pendingPrompts.length) downloadPrompts = pendingPrompts;
@@ -1159,6 +1213,24 @@
 
               {#if active && settingsTab === "appearance"}
                 {#key active.id}
+                  <section class="settings-section">
+                    <header class="settings-section-head">
+                      <div>
+                        <h3 class="settings-section-title">Tema WhatsApp Profil Aktif</h3>
+                        <p class="settings-section-desc">Khusus profil <strong>{active.name}</strong>; "Ikuti tema aplikasi" memakai tema global di atas.</p>
+                      </div>
+                    </header>
+                    <select
+                      class="modal-input"
+                      aria-label="Tema WhatsApp profil aktif"
+                      value={active.theme || ""}
+                      onchange={(e) => void setProfileTheme(e.currentTarget.value)}
+                    >
+                      <option value="">Ikuti tema aplikasi</option>
+                      <option value="light">Terang</option>
+                      <option value="dark">Gelap</option>
+                    </select>
+                  </section>
                   <WidgetColorPicker profile={active} />
                 {/key}
 
@@ -1381,6 +1453,141 @@
                       <Switch.Thumb class="bits-switch-thumb" />
                     </Switch.Root>
                   </div>
+
+                  <div class="setting-item">
+                    <div class="setting-item-info">
+                      <span class="setting-item-label">Privacy Blur</span>
+                      <p class="setting-item-desc">Buramkan daftar chat dan header sampai kursor diarahkan ke sana.</p>
+                    </div>
+                    <Switch.Root
+                      class="bits-switch"
+                      checked={features.privacyBlur}
+                      onCheckedChange={(checked) => void setFeature("privacyBlur", checked)}
+                      aria-label="Privacy Blur"
+                    >
+                      <Switch.Thumb class="bits-switch-thumb" />
+                    </Switch.Root>
+                  </div>
+
+                  <div class="setting-item">
+                    <div class="setting-item-info">
+                      <span class="setting-item-label">Focus Mode</span>
+                      <p class="setting-item-desc">Samarkan nama dan pratinjau per baris daftar chat (satu baris terbuka saat hover); percakapan yang terbuka tetap terbaca.</p>
+                    </div>
+                    <Switch.Root
+                      class="bits-switch"
+                      checked={features.focusMode}
+                      onCheckedChange={(checked) => void setFeature("focusMode", checked)}
+                      aria-label="Focus Mode"
+                    >
+                      <Switch.Thumb class="bits-switch-thumb" />
+                    </Switch.Root>
+                  </div>
+
+                  <div class="setting-item">
+                    <div class="setting-item-info">
+                      <span class="setting-item-label">Sembunyikan Status Bisu</span>
+                      <p class="setting-item-desc">Hapus bagian "Muted updates" dari panel Status WhatsApp (eksperimental, bergantung markup WA).</p>
+                    </div>
+                    <Switch.Root
+                      class="bits-switch"
+                      checked={features.hideMutedStatus}
+                      onCheckedChange={(checked) => void setFeature("hideMutedStatus", checked)}
+                      aria-label="Sembunyikan status bisu"
+                    >
+                      <Switch.Thumb class="bits-switch-thumb" />
+                    </Switch.Root>
+                  </div>
+
+                  <div class="setting-item">
+                    <div class="setting-item-info">
+                      <span class="setting-item-label">WebRTC Shield</span>
+                      <p class="setting-item-desc">Samarkan alamat IP host/srflx pada kandidat ICE lokal (eksperimental, bisa mengganggu panggilan).</p>
+                    </div>
+                    <Switch.Root
+                      class="bits-switch"
+                      checked={features.webRTCShield}
+                      onCheckedChange={(checked) => void setFeature("webRTCShield", checked)}
+                      aria-label="WebRTC Shield"
+                    >
+                      <Switch.Thumb class="bits-switch-thumb" />
+                    </Switch.Root>
+                  </div>
+
+                  <div class="setting-item">
+                    <div class="setting-item-info">
+                      <span class="setting-item-label">Matikan Akselerasi GPU</span>
+                      <p class="setting-item-desc">Jalankan WebView2 tanpa GPU (--disable-gpu) bila tampilan bermasalah; profil perlu dimulai ulang.</p>
+                    </div>
+                    <Switch.Root
+                      class="bits-switch"
+                      checked={features.disableGpu}
+                      onCheckedChange={(checked) => void setFeature("disableGpu", checked)}
+                      aria-label="Matikan akselerasi GPU"
+                    >
+                      <Switch.Thumb class="bits-switch-thumb" />
+                    </Switch.Root>
+                  </div>
+
+                  <div class="setting-item">
+                    <div class="setting-item-info">
+                      <span class="setting-item-label">Satu Proses per Situs</span>
+                      <p class="setting-item-desc">Pakai --process-per-site untuk menurunkan pemakaian memori beberapa profil; profil perlu dimulai ulang.</p>
+                    </div>
+                    <Switch.Root
+                      class="bits-switch"
+                      checked={features.processPerSite}
+                      onCheckedChange={(checked) => void setFeature("processPerSite", checked)}
+                      aria-label="Satu proses per situs"
+                    >
+                      <Switch.Thumb class="bits-switch-thumb" />
+                    </Switch.Root>
+                  </div>
+
+                  <div class="setting-item">
+                    <div class="setting-item-info">
+                      <span class="setting-item-label">Shortcut Global Tampilkan Jendela</span>
+                      <p class="setting-item-desc">Contoh: <code>CmdOrCtrl+Shift+W</code>. Kosongkan untuk menonaktifkan.</p>
+                    </div>
+                    <input
+                      class="modal-input"
+                      type="text"
+                      aria-label="Shortcut global tampilkan jendela"
+                      value={features.showShortcut}
+                      placeholder="CmdOrCtrl+Shift+W"
+                      onchange={(e) => void setTextFeature("showShortcut", e.currentTarget.value)}
+                    />
+                  </div>
+
+                  <div class="setting-item">
+                    <div class="setting-item-info">
+                      <span class="setting-item-label">Proxy WebView2</span>
+                      <p class="setting-item-desc">Kosongkan untuk proxy sistem. Format: <code>host:port</code>, <code>http://host:port</code>, atau <code>socks5://host:port</code>; restart profil agar berlaku.</p>
+                    </div>
+                    <input
+                      class="modal-input"
+                      type="text"
+                      aria-label="Proxy WebView2"
+                      value={features.proxy}
+                      placeholder="socks5://127.0.0.1:1080"
+                      onchange={(e) => void setTextFeature("proxy", e.currentTarget.value)}
+                    />
+                  </div>
+
+                  <div class="setting-item">
+                    <div class="setting-item-info">
+                      <span class="setting-item-label">Bersihkan Cache Lama Otomatis</span>
+                      <p class="setting-item-desc">Hapus berkas cache lebih dari 30 hari saat aplikasi dibuka; data login, cookie, dan IndexedDB tidak disentuh.</p>
+                    </div>
+                    <Switch.Root
+                      class="bits-switch"
+                      checked={features.autoCleanupCache}
+                      onCheckedChange={(checked) => void setFeature("autoCleanupCache", checked)}
+                      aria-label="Bersihkan cache lama otomatis"
+                    >
+                      <Switch.Thumb class="bits-switch-thumb" />
+                    </Switch.Root>
+                  </div>
                 </div>
               </section>
 
@@ -1437,8 +1644,18 @@
 
                   <div class="setting-item">
                     <div class="setting-item-info">
+                      <span class="setting-item-label">Diagnostik</span>
+                      <p class="setting-item-desc">Salin ringkasan versi, OS, profil, toggle fitur, dan pemakaian memori (tanpa isi chat) untuk laporan bug.</p>
+                    </div>
+                    <button class="btn btn-secondary btn-xs" type="button" onclick={() => void copyDiagnostics()}>
+                      {diagnosticsCopied ? "Tersalin" : "Salin Diagnostik"}
+                    </button>
+                  </div>
+
+                  <div class="setting-item">
+                    <div class="setting-item-info">
                       <span class="setting-item-label">Bersihkan Cache Profil</span>
-                      <p class="setting-item-desc">Hapus cache media &amp; skrip profil aktif tanpa logout.</p>
+                      <p class="setting-item-desc">Hapus cache media &amp; skrip profil aktif tanpa logout. Ukuran cache: {formatCacheBytes(cacheBytes)}.</p>
                     </div>
                     <button
                       class="btn btn-secondary btn-xs"

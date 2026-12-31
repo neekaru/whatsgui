@@ -1,3 +1,20 @@
+// --- features.js ---
+(() => {
+  if (window.__workspaceApplyFeatures) return;
+  window.__workspaceFeatures = window.__workspaceFeatures || {};
+  const listeners = window.__workspaceFeatureListeners = window.__workspaceFeatureListeners || [];
+  window.__workspaceApplyFeatures = (next) => {
+    Object.assign(window.__workspaceFeatures, next || {});
+    for (const listener of listeners.slice()) {
+      try {
+        listener(window.__workspaceFeatures);
+      } catch (error) {
+        console.error('[Workspace features]', error);
+      }
+    }
+  };
+})();
+
 // --- passive_events.js ---
 (() => {
   if (location.origin !== 'https://web.whatsapp.com') return;
@@ -209,7 +226,7 @@
 // --- appearance.js ---
 (() => {
   if (location.origin !== 'https://web.whatsapp.com') return;
-  const config = window.__workspaceAppearance || { theme: 'system', privacyBlur: false };
+  const config = window.__workspaceAppearance || { theme: 'system', privacyBlur: false, focusMode: false };
 
   const systemTheme = window.matchMedia('(prefers-color-scheme: dark)');
   let themeContext;
@@ -328,10 +345,35 @@ html.__workspace-blur-fallback #app:hover { filter: none; }`;
     style.textContent = blurCSS;
   };
 
+  const FOCUS_STYLE_ID = '__workspace_focus_mode';
+  // Focus mode masks names and previews in the chat list row by row (hover
+  // reveals one), while the open conversation stays readable.
+  const focusCSS = `
+html.__workspace-focus #pane-side [role="listitem"] { filter: blur(6px); transition: filter .12s ease-out; }
+html.__workspace-focus #pane-side [role="listitem"]:hover { filter: none; }`;
+
+  const applyFocus = (on) => {
+    const root = document.documentElement;
+    if (!root) return;
+    root.classList.toggle('__workspace-focus', Boolean(on));
+    let style = document.getElementById(FOCUS_STYLE_ID);
+    if (!on) {
+      style?.remove();
+      return;
+    }
+    if (!style) {
+      style = document.createElement('style');
+      style.id = FOCUS_STYLE_ID;
+      (document.head || root).appendChild(style);
+    }
+    style.textContent = focusCSS;
+  };
+
   const apply = (next) => {
     Object.assign(config, next || {});
     applyTheme();
     applyBlur(config.privacyBlur);
+    applyFocus(config.focusMode);
   };
 
   // 'pending' means there is no signed-in UI yet, so nothing is exposed.
@@ -352,11 +394,15 @@ html.__workspace-blur-fallback #app:hover { filter: none; }`;
 
   const start = () => {
     applyBlur(config.privacyBlur);
+    applyFocus(config.focusMode);
     applyTheme();
     // WhatsApp rewrites <html>'s class as it switches its own theme; keep ours.
     new MutationObserver(() => {
       if (config.privacyBlur && !document.documentElement.classList.contains('__workspace-blur')) {
         applyBlur(true);
+      }
+      if (config.focusMode && !document.documentElement.classList.contains('__workspace-focus')) {
+        applyFocus(true);
       }
     }).observe(document.documentElement, { attributes: true, attributeFilter: ['class'] });
   };
@@ -1108,6 +1154,7 @@ html.__workspace-blur-fallback #app:hover { filter: none; }`;
 // --- ctrl_arrow_nav.js ---
 (() => {
   if (location.origin !== 'https://web.whatsapp.com' || window !== window.top) return;
+  if (window.__workspaceFeatures?.safeMode) return;
   if (window.__workspaceCtrlArrowNav) return;
   window.__workspaceCtrlArrowNav = true;
 
@@ -1131,6 +1178,7 @@ html.__workspace-blur-fallback #app:hover { filter: none; }`;
 // --- linked_device.js ---
 (() => {
   if (location.origin !== 'https://web.whatsapp.com' || window !== window.top) return;
+  if (window.__workspaceFeatures?.safeMode) return;
 
   // WhatsApp Web builds the linked-device name from WAWebBrowserInfo, whose
   // default export returns {os, name, version, ua}. The phone renders an
@@ -1201,7 +1249,7 @@ html.__workspace-blur-fallback #app:hover { filter: none; }`;
 
   const SEND_DELAY_MS = 5000;
   let pending = null;
-  const enabled = () => window.__workspaceFeatures?.undoSend === true;
+  const enabled = () => window.__workspaceFeatures?.undoSend === true && window.__workspaceFeatures?.safeMode !== true;
 
   const composerOf = (node) => {
     const element = node && (node.nodeType === 1 ? node : node.parentElement);
@@ -1232,10 +1280,9 @@ html.__workspace-blur-fallback #app:hover { filter: none; }`;
     pending = null;
   };
 
-  window.__workspaceApplyFeatures = (features) => {
-    window.__workspaceFeatures = { ...(window.__workspaceFeatures || {}), ...features };
+  window.__workspaceFeatureListeners?.push(() => {
     if (!enabled()) cancel();
-  };
+  });
 
   const sendNow = () => {
     const item = pending;
@@ -1321,4 +1368,200 @@ html.__workspace-blur-fallback #app:hover { filter: none; }`;
   }, true);
 
   window.addEventListener('pagehide', cancel);
+})();
+
+// --- status_cleanup.js ---
+(() => {
+  if (location.origin !== 'https://web.whatsapp.com' || window !== window.top) return;
+  if (window.__workspaceStatusCleanup) return;
+  window.__workspaceStatusCleanup = true;
+
+  const hidden = new Set();
+  const labels = /^(muted updates|pembaruan dibisukan|pembaruan bisu)$/i;
+  let timer;
+
+  const apply = () => {
+    const on = window.__workspaceFeatures?.hideMutedStatus === true && window.__workspaceFeatures?.safeMode !== true;
+    if (!on) {
+      for (const node of hidden) {
+        node.style.removeProperty('display');
+        node.removeAttribute('data-workspace-hidden-muted');
+      }
+      hidden.clear();
+      return;
+    }
+    for (const node of document.querySelectorAll('[aria-label], [data-testid], h1, h2, h3, h4')) {
+      if (node.hasAttribute?.('data-workspace-hidden-muted')) continue;
+      const label = (node.getAttribute('aria-label') || node.textContent || '').trim();
+      if (label.length > 40 || !labels.test(label)) continue;
+      const target = node.closest('section') || node.parentElement || node;
+      if (!target) continue;
+      target.setAttribute('data-workspace-hidden-muted', '');
+      target.style.setProperty('display', 'none', 'important');
+      hidden.add(target);
+    }
+  };
+
+  const schedule = () => {
+    clearTimeout(timer);
+    timer = setTimeout(apply, 150);
+  };
+  const observer = new MutationObserver(schedule);
+  const start = () => {
+    apply();
+    observer.observe(document.body || document.documentElement, { childList: true, subtree: true });
+  };
+  window.__workspaceFeatureListeners?.push(apply);
+  if (document.body) start();
+  else document.addEventListener('DOMContentLoaded', start, { once: true });
+})();
+
+// --- webrtc_shield.js ---
+(() => {
+  if (location.origin !== 'https://web.whatsapp.com' || window !== window.top) return;
+  if (window.__workspaceWebRTCShield) return;
+  window.__workspaceWebRTCShield = true;
+  const Native = window.RTCPeerConnection || window.webkitRTCPeerConnection;
+  if (!Native) return;
+
+  const enabled = () => window.__workspaceFeatures?.webRTCShield === true && window.__workspaceFeatures?.safeMode !== true;
+
+  const maskCandidate = (candidate) => {
+    const raw = typeof candidate === 'string' ? candidate : candidate?.candidate;
+    if (typeof raw !== 'string' || !/\btyp\s+(host|srflx)\b/.test(raw)) return candidate;
+    const masked = raw
+      .replace(/\b(?:\d{1,3}\.){3}\d{1,3}\b/g, '0.0.0.0')
+      .replace(/\b[0-9a-fA-F]{0,4}(?::[0-9a-fA-F]{0,4}){2,7}\b/g, '::');
+    return typeof candidate === 'string' ? masked : { ...candidate, candidate: masked };
+  };
+
+  const wrapEvent = (event) => {
+    if (!enabled() || !event || !event.candidate) return event;
+    return new Proxy(event, {
+      get(target, prop) {
+        if (prop === 'candidate') return maskCandidate(target.candidate);
+        const value = Reflect.get(target, prop, target);
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    });
+  };
+
+  function Shielded(...args) {
+    const pc = new Native(...args);
+    let onice = null;
+    try {
+      Object.defineProperty(pc, 'onicecandidate', {
+        configurable: true,
+        get() { return onice; },
+        set(fn) {
+          onice = typeof fn === 'function'
+            ? function (event) { return fn.call(this, wrapEvent(event)); }
+            : fn;
+        },
+      });
+    } catch (error) { /* keep the native property */ }
+    const addEventListener = pc.addEventListener.bind(pc);
+    pc.addEventListener = function (type, listener, options) {
+      if (type === 'icecandidate' && typeof listener === 'function') {
+        const wrapped = function (event) { return listener.call(this, wrapEvent(event)); };
+        return addEventListener(type, wrapped, options);
+      }
+      return addEventListener(type, listener, options);
+    };
+    const addIceCandidate = pc.addIceCandidate.bind(pc);
+    pc.addIceCandidate = function (candidate, ...rest) {
+      return addIceCandidate(enabled() && candidate ? maskCandidate(candidate) : candidate, ...rest);
+    };
+    return pc;
+  }
+  Shielded.prototype = Native.prototype;
+  for (const key of ['generateCertificate']) {
+    if (key in Native) Shielded[key] = Native[key];
+  }
+  window.RTCPeerConnection = Shielded;
+  if (window.webkitRTCPeerConnection === Native) window.webkitRTCPeerConnection = Shielded;
+})();
+
+// --- connection_watchdog.js ---
+(() => {
+  if (location.origin !== 'https://web.whatsapp.com' || window !== window.top) return;
+  if (window.__workspaceConnectionWatchdog) return;
+  window.__workspaceConnectionWatchdog = true;
+
+  const RETRY_DELAYS = [5000, 10000, 20000, 40000, 60000];
+  const STUCK_TEXT = /^(connecting|menghubungkan|menyambungkan|tidak terhubung|offline|no internet)/i;
+  let failures = 0;
+  let timer = null;
+  let toast = null;
+
+  const connecting = () => {
+    if (navigator.onLine === false) return true;
+    for (const node of document.querySelectorAll('[role="status"], [role="alert"], [data-testid*="connection"]')) {
+      const text = (node.textContent || '').trim();
+      if (text && text.length < 80 && STUCK_TEXT.test(text)) return true;
+    }
+    return false;
+  };
+
+  const clearToast = () => {
+    if (toast && toast.parentNode) toast.parentNode.removeChild(toast);
+    toast = null;
+  };
+
+  const showToast = () => {
+    if (toast) return;
+    toast = document.createElement('div');
+    toast.setAttribute('data-workspace-connection', '');
+    toast.style.cssText = [
+      'position:fixed', 'top:16px', 'left:50%', 'transform:translateX(-50%)',
+      'z-index:99999', 'display:flex', 'align-items:center', 'gap:12px',
+      'padding:8px 12px', 'border-radius:8px', 'font:13px/1.4 system-ui, sans-serif',
+      'background:rgba(17,27,33,0.94)', 'color:#e9edef', 'box-shadow:0 4px 16px rgba(0,0,0,0.35)',
+    ].join(';');
+    const text = document.createElement('span');
+    text.textContent = 'Koneksi WhatsApp terputus — mencoba lagi…';
+    const retry = document.createElement('button');
+    retry.type = 'button';
+    retry.textContent = 'Coba lagi';
+    retry.style.cssText = 'background:transparent;border:0;color:#00a884;font:inherit;font-weight:600;cursor:pointer;padding:0';
+    retry.addEventListener('click', () => {
+      failures = 0;
+      location.reload();
+    });
+    toast.appendChild(text);
+    toast.appendChild(retry);
+    if (document.body) document.body.appendChild(toast);
+  };
+
+  const check = () => {
+    if (window.__workspaceFeatures?.safeMode) return;
+    if (!connecting()) {
+      failures = 0;
+      clearTimeout(timer);
+      timer = null;
+      clearToast();
+      return;
+    }
+    showToast();
+    if (navigator.onLine === false) {
+      // Offline: WhatsApp can queue drafts while disconnected, so only offer
+      // the manual retry button and wait for the online event.
+      clearTimeout(timer);
+      timer = null;
+      return;
+    }
+    if (timer) return;
+    const delay = RETRY_DELAYS[Math.min(failures, RETRY_DELAYS.length - 1)];
+    failures++;
+    timer = setTimeout(() => {
+      timer = null;
+      if (navigator.onLine !== false && connecting()) location.reload();
+    }, delay);
+  };
+
+  window.addEventListener('offline', check);
+  window.addEventListener('online', check);
+  setInterval(check, 5000);
+  document.addEventListener('DOMContentLoaded', check);
+  check();
 })();
