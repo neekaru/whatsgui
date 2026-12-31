@@ -21,6 +21,16 @@
       url: "https://github.com/Shirtep/WA-audio-stickers",
     },
     {
+      name: "shakaran/whatly",
+      role: "Referensi fitur multi-akun, watchdog koneksi, aturan notifikasi, tema, dan pemeliharaan profil (port Windows).",
+      url: "https://github.com/shakaran/whatly",
+    },
+    {
+      name: "rafatosta/zapzap",
+      role: "Referensi ide fitur berbagi layar, pembersih cache, dan pengelolaan profil WhatsApp.",
+      url: "https://github.com/rafatosta/zapzap",
+    },
+    {
       name: "JadlionHD",
       role: "Desain dan pembuatan logo aplikasi WhatsGUI.",
       url: "https://github.com/JadlionHD",

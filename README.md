@@ -70,6 +70,8 @@ Bundled examples live in [`examples/userscripts/`](examples/userscripts/):
 ## Credits & Third-Party Licenses
 
 - App logo: [JadlionHD](https://github.com/JadlionHD).
+- [shakaran/whatly](https://github.com/shakaran/whatly) — reference and inspiration for multi-account layout, connection watchdog, notification rules, theming and profile maintenance.
+- [rafatosta/zapzap](https://github.com/rafatosta/zapzap) — reference and inspiration for screen sharing, cache cleaning and profile management ideas.
 - [mejia-dev/WhatsApp-Notification-Sound-Changer](https://github.com/mejia-dev/WhatsApp-Notification-Sound-Changer) — reference for custom notification and call sounds.
 - [vinikjkkj/wa-diff](https://github.com/vinikjkkj/wa-diff) — reference for WhatsApp Web internals used in the sticker volume research.
 - [Shirtep/WA-audio-stickers](https://github.com/Shirtep/WA-audio-stickers) — the `wa-audio-stickers` example ([`examples/userscripts/wa-audio-stickers/`](examples/userscripts/wa-audio-stickers/)) is adapted from it under the **PolyForm Noncommercial License 1.0.0** (<https://polyformproject.org/licenses/noncommercial/1.0.0>), noncommercial use only. See [`examples/userscripts/wa-audio-stickers/LICENSE.md`](examples/userscripts/wa-audio-stickers/LICENSE.md).
