@@ -48,7 +48,11 @@ func Place(hwnd uintptr, x, y, width, height int, active bool) {
 	}
 	// HWND_TOP places the profile over the shell's full-window WebView2, only in its viewport.
 	// SWP_ASYNCWINDOWPOS avoids blocking the workspace UI thread if the child thread is waiting.
-	setWindowPos.Call(hwnd, 0, uintptr(x), uintptr(y), uintptr(width), uintptr(height), 0x0010|0x0020|0x0040|0x4000)
+	// Do not pass SWP_SHOWWINDOW here: SetWindowPos does not send WM_SHOWWINDOW, and MyGo
+	// (1.0.0-beta.20) only unparks a page after WM_SHOWWINDOW(TRUE). Showing via
+	// ShowWindowAsync keeps the worker's WebView2 visible after settings dialogs and tab switches.
+	setWindowPos.Call(hwnd, 0, uintptr(x), uintptr(y), uintptr(width), uintptr(height), 0x0010|0x0020|0x4000)
+	showWindowAsync.Call(hwnd, 4) // SW_SHOWNOACTIVATE
 }
 
 type winMsg struct {
