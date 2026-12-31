@@ -94,6 +94,7 @@
   let updateBannerDismissed = $state(false);
   let updateChecking = $state(false);
   let updateProgress = $state<UpdateProgress | null>(null);
+  let updateNotesOpen = $state(false);
 
   let view = $state<HTMLElement>();
   let tablist = $state<HTMLDivElement | null>(null);
@@ -912,6 +913,11 @@
         {/if}
       </p>
       <div class="update-banner-actions">
+        {#if updateInfo.notes}
+          <button class="btn btn-secondary btn-xs" type="button" onclick={() => (updateNotesOpen = true)}>
+            Catatan Rilis
+          </button>
+        {/if}
         <button
           class="btn btn-primary btn-xs"
           type="button"
@@ -926,6 +932,49 @@
       </div>
     </div>
   {/if}
+
+  <!-- RELEASE NOTES MODAL -->
+  <Dialog.Root bind:open={updateNotesOpen}>
+    <Dialog.Portal>
+      <Dialog.Overlay class="modal-backdrop" />
+      <Dialog.Content class="modal modal-lg" aria-labelledby="update-notes-title">
+        <div class="modal-header">
+          <div class="modal-header-info">
+            <div>
+              <Dialog.Title id="update-notes-title" class="modal-title">
+                Catatan Rilis v{updateInfo?.latestVersion}
+              </Dialog.Title>
+              <p class="modal-subtitle">Perubahan sejak versi v{updateInfo?.currentVersion}.</p>
+            </div>
+          </div>
+          <Dialog.Close class="modal-close-btn" type="button" aria-label="Tutup catatan rilis" title="Tutup (Esc)">
+            <X size={14} strokeWidth={2} />
+          </Dialog.Close>
+        </div>
+        <div class="modal-body">
+          <pre class="update-notes-text">{updateInfo?.notes}</pre>
+        </div>
+        <div class="modal-footer">
+          <div class="modal-footer-btns">
+            {#if updateInfo?.available}
+              <button
+                class="btn btn-primary"
+                type="button"
+                disabled={updateProgress?.stage === "downloading" || updateProgress?.stage === "ready"}
+                onclick={() => {
+                  updateNotesOpen = false;
+                  void installAppUpdate();
+                }}
+              >
+                {updateInfo.canAutoInstall ? "Pasang & Mulai Ulang" : "Unduh Pembaruan"}
+              </button>
+            {/if}
+            <Dialog.Close class="btn btn-secondary" type="button">Tutup</Dialog.Close>
+          </div>
+        </div>
+      </Dialog.Content>
+    </Dialog.Portal>
+  </Dialog.Root>
 
   <!-- PROFILE ICON PICKER MODAL -->
   <Dialog.Root bind:open={iconPickerOpen}>
@@ -1301,6 +1350,15 @@
                       </p>
                     </div>
                     <div class="prop-actions-right">
+                      {#if updateInfo?.available && updateInfo.notes}
+                        <button
+                          class="btn btn-secondary btn-xs"
+                          type="button"
+                          onclick={() => (updateNotesOpen = true)}
+                        >
+                          Catatan Rilis
+                        </button>
+                      {/if}
                       <button
                         class="btn btn-secondary btn-xs"
                         type="button"

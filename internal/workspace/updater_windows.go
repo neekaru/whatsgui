@@ -1,7 +1,6 @@
 package workspace
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -9,7 +8,7 @@ import (
 	"io"
 	"net/http"
 	"runtime"
-	"strconv"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -17,7 +16,7 @@ import (
 	"github.com/egoist/mygo"
 )
 
-const githubLatestReleaseURL = "https://api.github.com/repos/neekaru/whatsgui/releases/latest"
+const githubReleasesURL = "https://api.github.com/repos/neekaru/whatsgui/releases?per_page=30"
 
 // UpdateInfo describes the latest available release compared against the running app.
 type UpdateInfo struct {
@@ -110,6 +109,13 @@ func (w *Workspace) CheckForUpdates() (UpdateInfo, error) {
 			info.Available = true
 			info.LatestVersion = strings.TrimPrefix(up.Version, "v")
 			info.Notes = up.Notes
+			if info.Notes == "" {
+				// Signed builds without an embedded changelog still show release
+				// notes from the GitHub releases the update feed publishes.
+				if rels, err := fetchGitHubReleases(ctx, w.updater.releaseHTTP, githubReleasesURL); err == nil {
+					info.Notes = changelogSince(rels, current, up.Version)
+				}
+			}
 			if !up.Date.IsZero() {
 				info.PublishedAt = up.Date.Format(time.RFC3339)
 			}
@@ -120,22 +126,23 @@ func (w *Workspace) CheckForUpdates() (UpdateInfo, error) {
 		}
 	}
 
-	rel, err := fetchLatestGitHubRelease(ctx, w.updater.releaseHTTP, githubLatestReleaseURL)
+	rels, err := fetchGitHubReleases(ctx, w.updater.releaseHTTP, githubReleasesURL)
 	if err != nil {
 		return UpdateInfo{}, err
 	}
+	rel, notes, available := pickGitHubUpdate(rels, current)
 	latest := strings.TrimPrefix(strings.TrimSpace(rel.TagName), "v")
 	if latest == "" {
 		latest = current
 	}
 	assetName, downloadURL := pickReleaseAsset(rel.Assets, runtime.GOARCH)
 	info.LatestVersion = latest
-	info.Notes = rel.Body
+	info.Notes = notes
 	info.PublishedAt = rel.PublishedAt
 	info.ReleaseURL = rel.HTMLURL
 	info.AssetName = assetName
 	info.DownloadURL = downloadURL
-	info.Available = !rel.Draft && !rel.Prerelease && compareSemver(latest, current) > 0
+	info.Available = available
 	w.setUpdaterResult(nil, info)
 	return info, nil
 }
@@ -213,27 +220,82 @@ func (w *Workspace) checkUpdatesOnStartup() {
 	}
 }
 
-func fetchLatestGitHubRelease(ctx context.Context, client *http.Client, endpoint string) (githubRelease, error) {
+func fetchGitHubReleases(ctx context.Context, client *http.Client, endpoint string) ([]githubRelease, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
-		return githubRelease{}, err
+		return nil, err
 	}
 	req.Header.Set("Accept", "application/vnd.github+json")
 	req.Header.Set("User-Agent", "whatsgui-updater")
 
 	resp, err := client.Do(req)
 	if err != nil {
-		return githubRelease{}, fmt.Errorf("memeriksa rilis terbaru: %w", err)
+		return nil, fmt.Errorf("memeriksa rilis terbaru: %w", err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return githubRelease{}, fmt.Errorf("GitHub Releases mengembalikan status %d", resp.StatusCode)
+		return nil, fmt.Errorf("GitHub Releases mengembalikan status %d", resp.StatusCode)
 	}
-	var rel githubRelease
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&rel); err != nil {
-		return githubRelease{}, fmt.Errorf("membaca metadata rilis: %w", err)
+	var rels []githubRelease
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&rels); err != nil {
+		return nil, fmt.Errorf("membaca metadata rilis: %w", err)
 	}
-	return rel, nil
+	return rels, nil
+}
+
+// pickGitHubUpdate returns the newest published release, the changelog of every
+// release newer than current up to it (newest first, as mygo's updater does),
+// and whether a newer release exists.
+func pickGitHubUpdate(rels []githubRelease, current string) (githubRelease, string, bool) {
+	var latest githubRelease
+	found := false
+	for _, r := range rels {
+		if r.Draft || r.Prerelease || strings.TrimSpace(r.TagName) == "" {
+			continue
+		}
+		if !found || mygo.CompareUpdateVersions(r.TagName, latest.TagName) > 0 {
+			latest, found = r, true
+		}
+	}
+	if !found {
+		return latest, "", false
+	}
+	if mygo.CompareUpdateVersions(latest.TagName, current) <= 0 {
+		return latest, latest.Body, false
+	}
+	notes := changelogSince(rels, current, latest.TagName)
+	if notes == "" {
+		notes = latest.Body
+	}
+	return latest, notes, true
+}
+
+// changelogSince returns the notes of every published release newer than
+// current up to latest, newest first, each under its "## <version>" heading.
+func changelogSince(rels []githubRelease, current, latest string) string {
+	var newer []githubRelease
+	for _, r := range rels {
+		if r.Draft || r.Prerelease || strings.TrimSpace(r.TagName) == "" || strings.TrimSpace(r.Body) == "" {
+			continue
+		}
+		if mygo.CompareUpdateVersions(r.TagName, current) > 0 && mygo.CompareUpdateVersions(r.TagName, latest) <= 0 {
+			newer = append(newer, r)
+		}
+	}
+	slices.SortFunc(newer, func(a, b githubRelease) int {
+		return mygo.CompareUpdateVersions(b.TagName, a.TagName)
+	})
+	var b strings.Builder
+	for _, r := range newer {
+		if b.Len() > 0 {
+			b.WriteString("\n\n")
+		}
+		b.WriteString("## ")
+		b.WriteString(strings.TrimPrefix(strings.TrimSpace(r.TagName), "v"))
+		b.WriteString("\n\n")
+		b.WriteString(strings.TrimSpace(r.Body))
+	}
+	return b.String()
 }
 
 func pickReleaseAsset(assets []githubAsset, arch string) (name, url string) {
@@ -258,47 +320,4 @@ func pickReleaseAsset(assets []githubAsset, arch string) (name, url string) {
 		}
 	}
 	return "", ""
-}
-
-// compareSemver compares two semantic version strings (ignoring leading "v").
-func compareSemver(a, b string) int {
-	pa, prea := splitSemver(a)
-	pb, preb := splitSemver(b)
-	for i := 0; i < max(len(pa), len(pb)); i++ {
-		var va, vb int
-		if i < len(pa) {
-			va = pa[i]
-		}
-		if i < len(pb) {
-			vb = pb[i]
-		}
-		if c := cmp.Compare(va, vb); c != 0 {
-			return c
-		}
-	}
-	if prea == "" && preb == "" {
-		return 0
-	}
-	if prea == "" {
-		return 1
-	}
-	if preb == "" {
-		return -1
-	}
-	return strings.Compare(prea, preb)
-}
-
-func splitSemver(v string) ([]int, string) {
-	v = strings.TrimPrefix(strings.TrimSpace(v), "v")
-	v, _, _ = strings.Cut(v, "+")
-	core, pre, _ := strings.Cut(v, "-")
-	parts := strings.Split(core, ".")
-	nums := make([]int, len(parts))
-	for i, part := range parts {
-		n, err := strconv.Atoi(part)
-		if err == nil && n >= 0 {
-			nums[i] = n
-		}
-	}
-	return nums, pre
 }

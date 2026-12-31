@@ -671,6 +671,16 @@ body {
   flex-shrink: 0;
 }
 
+.update-notes-text {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-family: inherit;
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: var(--fg);
+}
+
 /* ==========================================================================
    4. Dialogs & Two-Column Settings (Bits UI)
    ========================================================================== */
