@@ -44,6 +44,13 @@ type State struct {
 	ActiveID string `json:"activeId"`
 }
 
+// FeatureSettings are optional behaviours the workspace applies to every
+// profile. They live in features.json beside tabs.json.
+type FeatureSettings struct {
+	UndoSend      bool `json:"undoSend"`
+	SortDownloads bool `json:"sortDownloads"`
+}
+
 type Bounds struct {
 	X      float64 `json:"x"`
 	Y      float64 `json:"y"`
@@ -120,6 +127,8 @@ type Workspace struct {
 	userscripts     *userscriptStore
 	sounds          map[string]*notificationSoundStore
 	updater         *updaterState
+	features        FeatureSettings
+	featuresFile    string
 }
 
 func openWorkspace() (*Workspace, error) {
@@ -142,12 +151,19 @@ func openWorkspace() (*Workspace, error) {
 		}
 	}
 	w := &Workspace{
-		file:        tabsFile,
-		processes:   make(map[string]*profileProcess),
-		tray:        newTrayState(filepath.Join(dir, "dnd.json")),
-		userscripts: newUserscriptStore(filepath.Join(dir, "userscripts"), filepath.Join(dir, "userscripts.json")),
-		sounds:      make(map[string]*notificationSoundStore),
-		updater:     newUpdaterState(),
+		file:         tabsFile,
+		processes:    make(map[string]*profileProcess),
+		tray:         newTrayState(filepath.Join(dir, "dnd.json")),
+		userscripts:  newUserscriptStore(filepath.Join(dir, "userscripts"), filepath.Join(dir, "userscripts.json")),
+		sounds:       make(map[string]*notificationSoundStore),
+		updater:      newUpdaterState(),
+		featuresFile: filepath.Join(dir, "features.json"),
+	}
+	if data, err := os.ReadFile(w.featuresFile); err == nil {
+		if err := json.Unmarshal(data, &w.features); err != nil {
+			log.Printf("features.json tidak valid: %v", err)
+			w.features = FeatureSettings{}
+		}
 	}
 	if err := w.loadDND(); err != nil {
 		// A broken dnd.json must not keep the app from starting: the defaults
@@ -390,7 +406,45 @@ func (w *Workspace) OpenExternalURL(rawURL string) error {
 	if err != nil || (parsed.Scheme != "https" && parsed.Scheme != "http") || parsed.Host == "" {
 		return errors.New("tautan eksternal tidak valid")
 	}
-	return mygo.Shell.OpenExternal(parsed.String())
+	return mygo.Shell.OpenExternal(profile.StripTrackingParams(parsed.String()))
+}
+
+// Features returns the saved feature toggles.
+func (w *Workspace) Features() FeatureSettings {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.features
+}
+
+// SetFeatures saves the feature toggles and pushes them to every running
+// profile.
+func (w *Workspace) SetFeatures(next FeatureSettings) error {
+	w.mu.Lock()
+	previous := w.features
+	w.features = next
+	file := w.featuresFile
+	w.mu.Unlock()
+	data, err := json.MarshalIndent(next, "", "  ")
+	if err == nil {
+		err = writeFileAtomic(file, data)
+	}
+	if err != nil {
+		w.mu.Lock()
+		w.features = previous
+		w.mu.Unlock()
+		return err
+	}
+	cmd := profile.Command{Action: "features", UndoSend: next.UndoSend, SortDownloads: next.SortDownloads}
+	w.mu.Lock()
+	procs := make([]*profileProcess, 0, len(w.processes))
+	for _, p := range w.processes {
+		procs = append(procs, p)
+	}
+	w.mu.Unlock()
+	for _, p := range procs {
+		_ = w.sendCommand(p, cmd)
+	}
+	return nil
 }
 
 // SetTheme applies the workspace theme to all WhatsApp profiles.
@@ -807,7 +861,14 @@ func (w *Workspace) beginProfile(id string) (*profileProcess, error) {
 		sp := store.payload()
 		soundPayload = &sp
 	}
-	if err := w.sendCommand(p, profile.Command{Action: "start", Theme: w.theme, Userscripts: payloads, Sounds: soundPayload}); err != nil {
+	if err := w.sendCommand(p, profile.Command{
+		Action:        "start",
+		Theme:         w.theme,
+		Userscripts:   payloads,
+		Sounds:        soundPayload,
+		UndoSend:      w.features.UndoSend,
+		SortDownloads: w.features.SortDownloads,
+	}); err != nil {
 		job.Close()
 		input.Close()
 		cmd.Wait()
@@ -854,7 +915,7 @@ func (w *Workspace) beginProfile(id string) (*profileProcess, error) {
 				WorkerError.Emit(w.window, msg.Body)
 			case "external":
 				if strings.HasPrefix(msg.URL, "https://") || strings.HasPrefix(msg.URL, "http://") {
-					if err := mygo.Shell.OpenExternal(msg.URL); err != nil {
+					if err := mygo.Shell.OpenExternal(profile.StripTrackingParams(msg.URL)); err != nil {
 						WorkerError.Emit(w.window, err.Error())
 					}
 				}

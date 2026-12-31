@@ -70,6 +70,7 @@ type downloadManager struct {
 	send       func(Message) error
 	confirm    func(DownloadPrompt) downloadDecision
 	allowStart func() bool
+	sortByType bool
 }
 
 func newDownloadManager(send func(Message) error, file string) *downloadManager {
@@ -174,6 +175,42 @@ func (d *downloadManager) setAllowStart(fn func() bool) {
 	d.mu.Unlock()
 }
 
+// setSortByType groups later downloads into a subfolder per file kind.
+func (d *downloadManager) setSortByType(on bool) {
+	d.mu.Lock()
+	d.sortByType = on
+	d.mu.Unlock()
+}
+
+// downloadCategory is the subfolder a download of name belongs to.
+func downloadCategory(name string) string {
+	switch strings.ToLower(strings.TrimPrefix(path.Ext(name), ".")) {
+	case "pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "txt", "csv", "rtf", "odt", "ods", "odp", "md":
+		return "Dokumen"
+	case "jpg", "jpeg", "png", "gif", "webp", "bmp", "svg", "heic", "heif", "avif":
+		return "Gambar"
+	case "mp4", "mkv", "mov", "avi", "webm", "3gp", "m4v", "ts":
+		return "Video"
+	case "mp3", "ogg", "oga", "wav", "m4a", "aac", "opus", "flac", "amr":
+		return "Audio"
+	case "zip", "rar", "7z", "tar", "gz", "bz2", "xz":
+		return "Arsip"
+	default:
+		return "Lainnya"
+	}
+}
+
+// sortedDir adds the file kind folder when sorting is on.
+func (d *downloadManager) sortedDir(dir, name string) string {
+	d.mu.Lock()
+	on := d.sortByType
+	d.mu.Unlock()
+	if !on {
+		return dir
+	}
+	return filepath.Join(dir, downloadCategory(name))
+}
+
 func cleanDownloadDir(dir string) (string, error) {
 	dir = strings.TrimSpace(dir)
 	if dir == "" || !filepath.IsAbs(dir) || strings.ContainsRune(dir, 0) || utf8.RuneCountInString(dir) > 1024 {
@@ -240,11 +277,14 @@ func (d *downloadManager) begin(e *mygo.DownloadEvent) {
 
 	id := newDownloadID()
 	if confirm != nil {
+		// Dir carries the base folder the user picked, so an echoed decision is
+		// sorted again below exactly once; Path previews the sorted target.
+		previewDir := d.sortedDir(dir, name)
 		decision := confirm(DownloadPrompt{
 			ID:     id,
 			Name:   name,
 			Dir:    dir,
-			Path:   previewPath(dir, name),
+			Path:   previewPath(previewDir, name),
 			Source: shortDownloadSource(e.URL),
 		})
 		if !decision.Accept {
@@ -264,6 +304,7 @@ func (d *downloadManager) begin(e *mygo.DownloadEvent) {
 			name = safeFileName(decision.Name)
 		}
 	}
+	dir = d.sortedDir(dir, name)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		e.PreventDefault()
 		d.fail(name, "folder unduhan tidak dapat dibuat: "+err.Error())

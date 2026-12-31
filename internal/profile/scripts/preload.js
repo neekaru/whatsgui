@@ -1104,3 +1104,221 @@ html.__workspace-blur-fallback #app:hover { filter: none; }`;
   window.addEventListener('load', report);
   report();
 })();
+
+// --- ctrl_arrow_nav.js ---
+(() => {
+  if (location.origin !== 'https://web.whatsapp.com' || window !== window.top) return;
+  if (window.__workspaceCtrlArrowNav) return;
+  window.__workspaceCtrlArrowNav = true;
+
+  // WhatsApp Web treats Ctrl+Left/Right in the composer as logical movement,
+  // which jumps against the visual line direction in RTL text. Replay it as
+  // visual word movement instead.
+  document.addEventListener('keydown', (event) => {
+    if (!event.ctrlKey || event.altKey || event.metaKey) return;
+    if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
+    const selection = window.getSelection();
+    if (!selection || selection.rangeCount === 0) return;
+    const anchor = selection.anchorNode;
+    const element = anchor && (anchor.nodeType === 1 ? anchor : anchor.parentElement);
+    if (!element || typeof element.closest !== 'function' || !element.closest('[contenteditable="true"]')) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    selection.modify(event.shiftKey ? 'extend' : 'move', event.key === 'ArrowLeft' ? 'left' : 'right', 'word');
+  }, true);
+})();
+
+// --- linked_device.js ---
+(() => {
+  if (location.origin !== 'https://web.whatsapp.com' || window !== window.top) return;
+
+  // WhatsApp Web builds the linked-device name from WAWebBrowserInfo, whose
+  // default export returns {os, name, version, ua}. The phone renders an
+  // unknown browser name as just the os text, so a small wrapper makes the
+  // phone list this client as "WhatsGUI for Windows". The icon comes from the
+  // companion client type, which we report as WhatsApp's desktop client.
+  const DEVICE_NAME = 'WhatsGUI for Windows';
+  const BROWSER_NAME = 'WhatsGUI';
+  let tries = 0;
+
+  const hook = () => {
+    let nameDone = window.__whatsguiLinkedNameHooked === true;
+    let iconDone = window.__whatsguiLinkedIconHooked === true;
+    try {
+      if (typeof window.require === 'function') {
+        const modules = window.require('__debug')?.modulesMap;
+        if (modules) {
+          if (!nameDone) {
+            const record = modules.WAWebBrowserInfo;
+            if (record && typeof record.defaultExport === 'function') {
+              const original = record.defaultExport;
+              const wrapped = function (...args) {
+                const info = original.apply(this, args);
+                try {
+                  if (info) {
+                    info.os = DEVICE_NAME;
+                    info.name = BROWSER_NAME;
+                  }
+                } catch (error) { /* keep the stock label */ }
+                return info;
+              };
+              record.defaultExport = wrapped;
+              if (record.exports && typeof record.exports.default === 'function') record.exports.default = wrapped;
+              window.__whatsguiLinkedNameHooked = true;
+              nameDone = true;
+            }
+          }
+          if (!iconDone && modules.WAWebCompanionRegClientUtils && modules.WAWebEnvironment) {
+            const clients = window.require('WAWebCompanionRegClientUtils');
+            const env = window.require('WAWebEnvironment');
+            if (clients && env && typeof clients.getCompanionWebClientFromBrowser === 'function') {
+              const saved = env.isWindows;
+              let desktop;
+              try {
+                env.isWindows = true;
+                desktop = clients.getCompanionWebClientFromBrowser();
+              } finally {
+                env.isWindows = saved;
+              }
+              clients.getCompanionWebClientFromBrowser = function () { return desktop; };
+              window.__whatsguiLinkedIconHooked = true;
+              iconDone = true;
+            }
+          }
+        }
+      }
+    } catch (error) { /* module registry is still loading */ }
+    if ((!nameDone || !iconDone) && ++tries < 120) setTimeout(hook, 250);
+  };
+  hook();
+})();
+
+// --- undo_send.js ---
+(() => {
+  if (location.origin !== 'https://web.whatsapp.com' || window !== window.top) return;
+  if (window.__workspaceUndoSendInstalled) return;
+  window.__workspaceUndoSendInstalled = true;
+
+  const SEND_DELAY_MS = 5000;
+  let pending = null;
+  const enabled = () => window.__workspaceFeatures?.undoSend === true;
+
+  const composerOf = (node) => {
+    const element = node && (node.nodeType === 1 ? node : node.parentElement);
+    if (!element || typeof element.closest !== 'function') return null;
+    return element.closest('[contenteditable="true"][data-tab]') || element.closest('[contenteditable="true"]');
+  };
+
+  const sendButton = () => {
+    const direct = document.querySelector('[data-testid="send"]') ||
+      document.querySelector('button[aria-label="Send"]') ||
+      document.querySelector('button[aria-label="Kirim"]');
+    if (direct) return direct;
+    for (const icon of document.querySelectorAll('span[data-icon="send"], span[data-icon="send-light"]')) {
+      const button = icon.closest && icon.closest('button');
+      if (button) return button;
+    }
+    return null;
+  };
+
+  const clearToast = (item) => {
+    if (item && item.toast && item.toast.parentNode) item.toast.parentNode.removeChild(item.toast);
+  };
+
+  const cancel = () => {
+    if (!pending) return;
+    clearTimeout(pending.timer);
+    clearToast(pending);
+    pending = null;
+  };
+
+  window.__workspaceApplyFeatures = (features) => {
+    window.__workspaceFeatures = { ...(window.__workspaceFeatures || {}), ...features };
+    if (!enabled()) cancel();
+  };
+
+  const sendNow = () => {
+    const item = pending;
+    if (!item) return;
+    // The draft changed or the composer went away while waiting: never send
+    // whatever text happens to be there now.
+    if (!item.composer.isConnected || (item.composer.textContent || '').trim() !== item.text) {
+      cancel();
+      return;
+    }
+    clearTimeout(item.timer);
+    clearToast(item);
+    pending = null;
+    const button = sendButton();
+    if (button) {
+      button.click();
+      return;
+    }
+    const fallback = new KeyboardEvent('keydown', {
+      key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true,
+    });
+    // Marked so our capture listener lets this replay reach WhatsApp.
+    fallback.__workspaceUndoFlush = true;
+    item.target.dispatchEvent(fallback);
+  };
+
+  const showToast = () => {
+    const toast = document.createElement('div');
+    toast.setAttribute('data-workspace-undo-send', '');
+    toast.style.cssText = [
+      'position:fixed', 'left:50%', 'bottom:24px', 'transform:translateX(-50%)',
+      'z-index:99999', 'display:flex', 'align-items:center', 'gap:12px',
+      'padding:8px 12px', 'border-radius:8px', 'font:13px/1.4 system-ui, sans-serif',
+      'background:rgba(17,27,33,0.94)', 'color:#e9edef', 'box-shadow:0 4px 16px rgba(0,0,0,0.35)',
+    ].join(';');
+    const text = document.createElement('span');
+    text.textContent = 'Pesan akan dikirim…';
+    const undo = document.createElement('button');
+    undo.type = 'button';
+    undo.textContent = 'Batalkan';
+    undo.style.cssText = 'background:transparent;border:0;color:#00a884;font:inherit;font-weight:600;cursor:pointer;padding:0';
+    undo.addEventListener('click', cancel);
+    toast.appendChild(text);
+    toast.appendChild(undo);
+    if (document.body) document.body.appendChild(toast);
+    return toast;
+  };
+
+  document.addEventListener('keydown', (event) => {
+    if (event.__workspaceUndoFlush) return;
+    if (!enabled()) return;
+    if (event.key !== 'Enter' || event.shiftKey || event.altKey || event.metaKey || event.ctrlKey || event.isComposing) return;
+    const composer = composerOf(event.target);
+    if (!composer) return;
+    if (pending) {
+      // A second Enter sends at once.
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      sendNow();
+      return;
+    }
+    const text = (composer.textContent || '').trim();
+    if (!text) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    pending = {
+      timer: setTimeout(sendNow, SEND_DELAY_MS),
+      target: event.target,
+      composer,
+      text,
+      toast: showToast(),
+    };
+  }, true);
+
+  // Clicking WhatsApp's own send button before the timer fires counts as a
+  // manual send: drop the pending timer so it cannot send a newer draft.
+  document.addEventListener('click', (event) => {
+    if (!pending) return;
+    const button = sendButton();
+    if (!button) return;
+    const node = event.target;
+    if (node === button || (button.contains && button.contains(node))) cancel();
+  }, true);
+
+  window.addEventListener('pagehide', cancel);
+})();

@@ -52,6 +52,28 @@ type worker struct {
 	userscripts      []UserscriptPayload
 	gm               *gmStorage
 	name             string
+	retryMu          sync.Mutex
+	retryTimer       *time.Timer
+	retryCount       int
+	featuresMu       sync.Mutex
+	undoSend         bool
+}
+
+// reloadDelay is how long to wait before reloading a page that failed to load:
+// 5, 10, 20, 40 seconds, then 60 seconds for as long as it keeps failing.
+func reloadDelay(failures int) time.Duration {
+	switch failures {
+	case 0, 1:
+		return 5 * time.Second
+	case 2:
+		return 10 * time.Second
+	case 3:
+		return 20 * time.Second
+	case 4:
+		return 40 * time.Second
+	default:
+		return 60 * time.Second
+	}
 }
 
 // mediaList is what the injected script enumerates: microphones and cameras.
@@ -88,7 +110,7 @@ func Run(name string) error {
 	if start.Sounds != nil {
 		sounds = *start.Sounds
 	}
-	w := &worker{conn: conn, pages: map[*mygo.Page]struct{}{}, ctx: ctx, theme: start.Theme, sounds: sounds, userscripts: start.Userscripts, name: name}
+	w := &worker{conn: conn, pages: map[*mygo.Page]struct{}{}, ctx: ctx, theme: start.Theme, sounds: sounds, userscripts: start.Userscripts, name: name, undoSend: start.UndoSend}
 	// Keep the process identity stable while routing all data to one root.
 	mygo.App.SetName(name)
 	root := os.Getenv(EnvProfileData)
@@ -115,6 +137,7 @@ func Run(name string) error {
 	w.downloads = newDownloadManager(conn.send, filepath.Join(root, "downloads.json"))
 	w.downloads.setConfirm(w.confirmDownload)
 	w.downloads.setAllowStart(w.mainReady.Load)
+	w.downloads.setSortByType(start.SortDownloads)
 	w.gm = newGMStorage(filepath.Join(root, "userscript-storage.json"))
 	// Windows creates one WebView2 environment per process, from the app's
 	// first language, when the first window is made: this has to run before,
@@ -165,6 +188,7 @@ func (w *worker) open(cancel context.CancelFunc) {
 		go w.applyUserscripts(RunAtDocumentEnd)
 	})
 	w.page.OnDidFinishLoad(func() {
+		w.resetLoadRetry()
 		w.mainReady.Store(true)
 		pruneLegacySkeleton(w.name)
 		go w.applyTheme()
@@ -172,6 +196,7 @@ func (w *worker) open(cancel context.CancelFunc) {
 	})
 	w.page.OnDidFailLoad(func(err *mygo.LoadError) {
 		w.report(fmt.Errorf("WhatsApp gagal dimuat: %v", err))
+		w.scheduleReload()
 	})
 	if err := w.conn.send(Message{Kind: "ready", HWND: win.NativeHandle()}); err != nil {
 		log.Printf("kanal workspace terputus: %v", err)
@@ -244,6 +269,7 @@ func (w *worker) readCommands(cancel context.CancelFunc) {
 		}
 		switch cmd.Action {
 		case "reload":
+			w.resetLoadRetry()
 			w.page.Reload()
 		case "snapshot":
 			// The workspace shows the result behind its dialogs before hiding
@@ -266,6 +292,12 @@ func (w *worker) readCommands(cancel context.CancelFunc) {
 				w.soundsMu.Unlock()
 				go w.applySounds()
 			}
+		case "features":
+			w.featuresMu.Lock()
+			w.undoSend = cmd.UndoSend
+			w.featuresMu.Unlock()
+			w.downloads.setSortByType(cmd.SortDownloads)
+			go w.applyFeatures()
 		case "click":
 			token, err := json.Marshal(cmd.Token)
 			if err != nil {
@@ -360,9 +392,15 @@ func (w *worker) preload() string {
 	w.soundsMu.Lock()
 	soundsJSON, _ := json.Marshal(w.sounds.ForPage())
 	w.soundsMu.Unlock()
+	w.featuresMu.Lock()
+	undoSend := w.undoSend
+	w.featuresMu.Unlock()
+	undoJSON, _ := json.Marshal(undoSend)
 	var out strings.Builder
 	out.WriteString("window.__workspaceAppearance = {theme: ")
 	out.Write(value)
+	out.WriteString("};\nwindow.__workspaceFeatures = {undoSend: ")
+	out.Write(undoJSON)
 	out.WriteString("};\nwindow.__workspaceNotificationSounds = ")
 	out.Write(soundsJSON)
 	out.WriteString(";\nwindow.__workspaceGMStorage = ")
@@ -394,6 +432,21 @@ func (w *worker) applySounds() {
 	w.soundsMu.Lock()
 	soundsJSON, _ := json.Marshal(w.sounds.ForPage())
 	w.soundsMu.Unlock()
+	w.evalPages("window.__workspaceApplyNotificationSounds?.(" + string(soundsJSON) + ")")
+}
+
+// applyFeatures pushes the feature toggles to every page of the profile.
+func (w *worker) applyFeatures() {
+	w.featuresMu.Lock()
+	undoSend := w.undoSend
+	w.featuresMu.Unlock()
+	undoJSON, _ := json.Marshal(undoSend)
+	w.evalPages("window.__workspaceApplyFeatures?.({undoSend: " + string(undoJSON) + "})")
+}
+
+// evalPages evaluates script in every page this worker owns, ignoring pages
+// that are already gone.
+func (w *worker) evalPages(script string) {
 	w.pagesMu.Lock()
 	pages := make([]*mygo.Page, 0, len(w.pages))
 	for page := range w.pages {
@@ -402,7 +455,6 @@ func (w *worker) applySounds() {
 		}
 	}
 	w.pagesMu.Unlock()
-	script := "window.__workspaceApplyNotificationSounds?.(" + string(soundsJSON) + ")"
 	for _, page := range pages {
 		ctx, cancel := context.WithTimeout(w.ctx, 5*time.Second)
 		_, _ = page.EvalContext(ctx, script)
@@ -625,10 +677,43 @@ func (w *worker) openExternal(raw string) {
 	if err != nil || u.Host == "" || (u.Scheme != "https" && u.Scheme != "http") {
 		return
 	}
+	raw = StripTrackingParams(raw)
 	// Launch outside the worker job so deleting a tab cannot close the user's browser.
 	if err := w.conn.send(Message{Kind: "external", URL: raw}); err != nil {
 		w.report(err)
 	}
+}
+
+// scheduleReload retries a failed page load with a growing delay. A retry
+// already waiting is left alone, so repeated failure events do not pile up.
+func (w *worker) scheduleReload() {
+	w.retryMu.Lock()
+	defer w.retryMu.Unlock()
+	if w.retryTimer != nil {
+		return
+	}
+	w.retryCount++
+	delay := reloadDelay(w.retryCount)
+	w.retryTimer = time.AfterFunc(delay, func() {
+		w.retryMu.Lock()
+		w.retryTimer = nil
+		w.retryMu.Unlock()
+		if w.ctx.Err() != nil || w.page == nil {
+			return
+		}
+		w.page.Reload()
+	})
+}
+
+// resetLoadRetry cancels a pending retry and starts the backoff over.
+func (w *worker) resetLoadRetry() {
+	w.retryMu.Lock()
+	defer w.retryMu.Unlock()
+	if w.retryTimer != nil {
+		w.retryTimer.Stop()
+		w.retryTimer = nil
+	}
+	w.retryCount = 0
 }
 
 // Keep the tab on WhatsApp; auxiliary origins are allowed in popups and frames.

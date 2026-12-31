@@ -53,6 +53,15 @@ export interface DownloadPrompt {
   source: string;
 }
 
+/**
+ * FeatureSettings are optional behaviours the workspace applies to every
+ * profile. They live in features.json beside tabs.json.
+ */
+export interface FeatureSettings {
+  undoSend: boolean;
+  sortDownloads: boolean;
+}
+
 /** MediaDevice is a microphone or camera of the profile. */
 export interface MediaDevice {
   id: string;
@@ -196,6 +205,8 @@ export const Workspace = {
   downloadPreview: bind<[string], string>("Workspace.DownloadPreview", (id: string) => [id]),
   /** Downloads lists the downloads of every profile, newest first. */
   downloads: bind<[], DownloadItem[]>("Workspace.Downloads", () => []),
+  /** Features returns the saved feature toggles. */
+  features: bind<[], FeatureSettings>("Workspace.Features", () => []),
   /** GetDND returns the saved Do Not Disturb settings. */
   getDND: bind<[], DNDSettings>("Workspace.GetDND", () => []),
   /** GetNotificationSounds returns one profile's message, call and playback settings. */
@@ -252,6 +263,11 @@ export const Workspace = {
    * their sound are dropped; the unread counts keep updating.
    */
   setDND: bind<[DNDSettings], void>("Workspace.SetDND", (settings: DNDSettings) => [settings]),
+  /**
+   * SetFeatures saves the feature toggles and pushes them to every running
+   * profile.
+   */
+  setFeatures: bind<[FeatureSettings], void>("Workspace.SetFeatures", (next: FeatureSettings) => [next]),
   /** SetIcon updates and persists the custom icon key for a profile tab. */
   setIcon: bind<[string, string], State>("Workspace.SetIcon", (id: string, icon: string) => [id, icon]),
   /**

@@ -65,17 +65,19 @@ type MediaDevice struct {
 
 // Command is a request from the workspace process over the private pipe.
 type Command struct {
-	Action      string              `json:"action"`
-	ID          string              `json:"id"`
-	Token       string              `json:"token"`
-	AudioID     string              `json:"audioId"`
-	VideoID     string              `json:"videoId"`
-	Theme       string              `json:"theme"`
-	Dir         string              `json:"dir"`
-	Name        string              `json:"name,omitempty"`
-	Accept      bool                       `json:"accept,omitempty"`
-	Userscripts []UserscriptPayload        `json:"userscripts,omitempty"`
-	Sounds      *NotificationSoundsPayload `json:"sounds,omitempty"`
+	Action        string                     `json:"action"`
+	ID            string                     `json:"id"`
+	Token         string                     `json:"token"`
+	AudioID       string                     `json:"audioId"`
+	VideoID       string                     `json:"videoId"`
+	Theme         string                     `json:"theme"`
+	Dir           string                     `json:"dir"`
+	Name          string                     `json:"name,omitempty"`
+	Accept        bool                       `json:"accept,omitempty"`
+	Userscripts   []UserscriptPayload        `json:"userscripts,omitempty"`
+	Sounds        *NotificationSoundsPayload `json:"sounds,omitempty"`
+	UndoSend      bool                       `json:"undoSend,omitempty"`
+	SortDownloads bool                       `json:"sortDownloads,omitempty"`
 }
 
 // One reader owns stdin; the encoder is shared by page callbacks and bound methods.
@@ -128,7 +130,7 @@ func (c *connection) receive() (Command, error) {
 		if !validUserscripts(cmd.Userscripts) {
 			return cmd, errors.New("daftar userscript tidak valid")
 		}
-	case "reload", "devtools", "snapshot":
+	case "reload", "devtools", "snapshot", "features":
 	case "click":
 		if len(cmd.Token) > 128 {
 			return cmd, errors.New("token notifikasi terlalu panjang")

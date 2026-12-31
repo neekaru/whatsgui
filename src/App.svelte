@@ -4,7 +4,7 @@
   import WidgetColorPicker from "./components/WidgetColorPicker.svelte";
   import { loadWidgetColors, setWidgetColor, useDarkInk, widgetColors } from "./lib/widgetColors.svelte";
   import { currentWindow } from "mygo-runtime";
-  import { Dialog, RadioGroup, Select, Separator, Tabs } from "bits-ui";
+  import { Dialog, RadioGroup, Select, Separator, Switch, Tabs } from "bits-ui";
   import {
     Bell,
     Check,
@@ -31,7 +31,7 @@
     Wrench,
     X,
   } from "@lucide/svelte";
-  import { Workspace, events, type State, type MediaSettings, type DownloadItem, type DownloadPrompt, type UpdateInfo, type UpdateProgress } from "./lib/mygo";
+  import { Workspace, events, type State, type MediaSettings, type DownloadItem, type DownloadPrompt, type UpdateInfo, type UpdateProgress, type FeatureSettings } from "./lib/mygo";
   import { fileKind, joinPath } from "./lib/downloads";
   import { PROFILE_ICONS } from "./lib/profileIcons";
   import ProfileIcon from "./components/ProfileIcon.svelte";
@@ -95,6 +95,7 @@
   let updateChecking = $state(false);
   let updateProgress = $state<UpdateProgress | null>(null);
   let updateNotesOpen = $state(false);
+  let features = $state<FeatureSettings>({ undoSend: false, sortDownloads: false });
 
   let view = $state<HTMLElement>();
   let tablist = $state<HTMLDivElement | null>(null);
@@ -370,6 +371,17 @@
     try {
       await Workspace.installUpdate();
     } catch (e) {
+      error = reason(e);
+    }
+  }
+
+  async function setFeature(key: "undoSend" | "sortDownloads", value: boolean) {
+    const next = { ...features, [key]: value };
+    features = next;
+    try {
+      await Workspace.setFeatures(next);
+    } catch (e) {
+      features = { ...next, [key]: !value };
       error = reason(e);
     }
   }
@@ -654,16 +666,18 @@
       }
       loading = false;
       try {
-        const [list, dir, pendingPrompts, ver] = await Promise.all([
+        const [list, dir, pendingPrompts, ver, savedFeatures] = await Promise.all([
           Workspace.downloads(),
           Workspace.downloadDirectory(),
           Workspace.pendingDownloads(),
           Workspace.appVersion(),
+          Workspace.features(),
         ]);
         applyDownloads(list);
         if (dir) downloadDir = dir;
         if (pendingPrompts.length) downloadPrompts = pendingPrompts;
         if (ver) appVersion = ver;
+        if (savedFeatures) features = savedFeatures;
       } catch {
         // Non-fatal on startup
       }
@@ -1329,6 +1343,47 @@
             </Tabs.Content>
 
             <Tabs.Content value="maintenance" class="settings-sections">
+              <section class="settings-section">
+                <header class="settings-section-head">
+                  <div>
+                    <h3 class="settings-section-title">Fitur Tambahan</h3>
+                    <p class="settings-section-desc">Perilaku opsional pada semua profil WhatsApp.</p>
+                  </div>
+                </header>
+
+                <div class="setting-list">
+                  <div class="setting-item">
+                    <div class="setting-item-info">
+                      <span class="setting-item-label">Undo Send</span>
+                      <p class="setting-item-desc">Tahan Enter 5 detik sebelum mengirim, dengan tombol Batalkan dan Enter kedua untuk mengirim langsung.</p>
+                    </div>
+                    <Switch.Root
+                      class="bits-switch"
+                      checked={features.undoSend}
+                      onCheckedChange={(checked) => void setFeature("undoSend", checked)}
+                      aria-label="Undo Send"
+                    >
+                      <Switch.Thumb class="bits-switch-thumb" />
+                    </Switch.Root>
+                  </div>
+
+                  <div class="setting-item">
+                    <div class="setting-item-info">
+                      <span class="setting-item-label">Kelompokkan Unduhan per Jenis</span>
+                      <p class="setting-item-desc">Simpan unduhan baru ke subfolder Dokumen, Gambar, Video, Audio, Arsip, atau Lainnya.</p>
+                    </div>
+                    <Switch.Root
+                      class="bits-switch"
+                      checked={features.sortDownloads}
+                      onCheckedChange={(checked) => void setFeature("sortDownloads", checked)}
+                      aria-label="Kelompokkan unduhan per jenis"
+                    >
+                      <Switch.Thumb class="bits-switch-thumb" />
+                    </Switch.Root>
+                  </div>
+                </div>
+              </section>
+
               <section class="settings-section">
                 <header class="settings-section-head">
                   <div>
