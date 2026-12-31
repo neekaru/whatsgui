@@ -47,7 +47,7 @@
   type Form = "none" | "create" | "rename" | "delete";
   type SettingsTab = "appearance" | "devices" | "notifications" | "volume" | "maintenance" | "about";
 
-  let model = $state<State>({ tabs: [], activeId: "" });
+  let model = $state<State>({ tabs: [], activeId: "", waiting: [] });
   let loading = $state(true);
   let pending = $state<Pending | null>(null);
   let error = $state("");
@@ -107,9 +107,138 @@
     processPerSite: false,
     showShortcut: "",
     proxy: "",
+    sortChatDownloads: false,
+    compactChatList: false,
+    unloadIdle: false,
   });
   let cacheBytes = $state(0);
   let diagnosticsCopied = $state(false);
+  let onboardOpen = $state(false);
+  let deviceOpen = $state(false);
+  let devCamOn = $state(false);
+  let devScreenOn = $state(false);
+  let devMicOn = $state(false);
+  let devMicLevel = $state(0);
+  let devMsg = $state("");
+  let devCamStream: MediaStream | null = null;
+  let devMicStream: MediaStream | null = null;
+  let devScreenStream: MediaStream | null = null;
+  let devAudioCtx: AudioContext | null = null;
+  let devVideo = $state<HTMLVideoElement | null>(null);
+  let devScreenVideo = $state<HTMLVideoElement | null>(null);
+  let devMicTimer: number | undefined;
+
+  function stopDevCam() {
+    devCamStream?.getTracks().forEach((track) => track.stop());
+    devCamStream = null;
+    if (devVideo) devVideo.srcObject = null;
+    devCamOn = false;
+  }
+  function stopDevScreen() {
+    devScreenStream?.getTracks().forEach((track) => track.stop());
+    devScreenStream = null;
+    if (devScreenVideo) devScreenVideo.srcObject = null;
+    devScreenOn = false;
+  }
+  function stopDevMic() {
+    window.clearInterval(devMicTimer);
+    devMicStream?.getTracks().forEach((track) => track.stop());
+    devMicStream = null;
+    void devAudioCtx?.close().catch(() => {});
+    devAudioCtx = null;
+    devMicOn = false;
+    devMicLevel = 0;
+  }
+  function stopAllDev() {
+    stopDevCam();
+    stopDevScreen();
+    stopDevMic();
+  }
+  async function toggleDevCam() {
+    if (devCamOn) return stopDevCam();
+    devMsg = "";
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ video: true });
+      devCamStream = stream;
+      if (devVideo) {
+        devVideo.srcObject = stream;
+        await devVideo.play().catch(() => {});
+      }
+      devCamOn = true;
+    } catch (e) {
+      devMsg = "Kamera gagal: " + (e instanceof Error ? e.message : String(e));
+    }
+  }
+  async function toggleDevMic() {
+    if (devMicOn) return stopDevMic();
+    devMsg = "";
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      devMicStream = stream;
+      const ctx = new AudioContext();
+      devAudioCtx = ctx;
+      const source = ctx.createMediaStreamSource(stream);
+      const analyser = ctx.createAnalyser();
+      analyser.fftSize = 512;
+      source.connect(analyser);
+      const data = new Uint8Array(analyser.frequencyBinCount);
+      devMicTimer = window.setInterval(() => {
+        analyser.getByteTimeDomainData(data);
+        let peak = 0;
+        for (const v of data) peak = Math.max(peak, Math.abs(v - 128));
+        devMicLevel = Math.min(100, Math.round((peak / 128) * 100));
+      }, 100);
+      devMicOn = true;
+    } catch (e) {
+      devMsg = "Mikrofon gagal: " + (e instanceof Error ? e.message : String(e));
+    }
+  }
+  function testDevSpeaker() {
+    try {
+      const ctx = new AudioContext();
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.frequency.value = 440;
+      gain.gain.value = 0.15;
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start();
+      osc.stop(ctx.currentTime + 0.6);
+      window.setTimeout(() => void ctx.close().catch(() => {}), 900);
+      devMsg = "Nada tes diputar (440 Hz).";
+    } catch (e) {
+      devMsg = "Speaker gagal: " + (e instanceof Error ? e.message : String(e));
+    }
+  }
+  async function toggleDevScreen() {
+    if (devScreenOn) return stopDevScreen();
+    devMsg = "";
+    try {
+      const stream = await navigator.mediaDevices.getDisplayMedia({ video: true });
+      devScreenStream = stream;
+      if (devScreenVideo) {
+        devScreenVideo.srcObject = stream;
+        await devScreenVideo.play().catch(() => {});
+      }
+      stream.getVideoTracks()[0]?.addEventListener("ended", stopDevScreen);
+      devScreenOn = true;
+    } catch (e) {
+      devMsg = "Berbagi layar gagal: " + (e instanceof Error ? e.message : String(e));
+    }
+  }
+  function closeDeviceTest() {
+    stopAllDev();
+    deviceOpen = false;
+  }
+
+  function finishOnboarding() {
+    try {
+      localStorage.setItem("whatsgui-onboarded", "1");
+    } catch {
+      // storage unavailable: show again next launch
+    }
+    onboardOpen = false;
+  }
 
   let view = $state<HTMLElement>();
   let tablist = $state<HTMLDivElement | null>(null);
@@ -119,6 +248,44 @@
 
   const busy = $derived(pending !== null);
   const active = $derived(model.tabs.find((tab) => tab.id === model.activeId) ?? null);
+  const totalUnread = $derived(model.tabs.reduce((sum, tab) => sum + (tab.unread || 0), 0));
+  let exportQuery = $state("");
+  let exportHits = $state<{ file: string; chat: string; line: string }[]>([]);
+  let exportMsg = $state("");
+  let exportBusy = $state(false);
+  async function exportActiveChat() {
+    exportBusy = true;
+    exportMsg = "";
+    try {
+      await Workspace.exportCurrentChat();
+      exportMsg = "Chat aktif diekspor ke folder arsip.";
+    } catch (e) {
+      exportMsg = e instanceof Error ? e.message : String(e);
+    } finally {
+      exportBusy = false;
+    }
+  }
+  async function exportAllChats() {
+    exportBusy = true;
+    exportMsg = "Ekspor massal berjalan di profil aktif (bisa beberapa menit)...";
+    try {
+      await Workspace.exportAllChats();
+      exportMsg = "Ekspor massal berjalan di latar (bisa beberapa menit); cari arsipnya setelah selesai.";
+    } catch (e) {
+      exportMsg = e instanceof Error ? e.message : String(e);
+    } finally {
+      exportBusy = false;
+    }
+  }
+  async function searchExportArchive() {
+    exportMsg = "";
+    try {
+      exportHits = (await Workspace.searchExports(exportQuery)) ?? [];
+      if (!exportHits.length) exportMsg = "Tidak ada hasil.";
+    } catch (e) {
+      exportMsg = e instanceof Error ? e.message : String(e);
+    }
+  }
   const targetTab = $derived(model.tabs.find((tab) => tab.id === target) ?? null);
   const currentPrompt = $derived(downloadPrompts[0] ?? null);
   const activeDownloadCount = $derived(downloads.filter((item) => item.state === "active").length);
@@ -710,6 +877,12 @@
     window.addEventListener("resize", onResize);
     void syncMaximized();
 
+    try {
+      if (!localStorage.getItem("whatsgui-onboarded")) onboardOpen = true;
+    } catch {
+      // ignore storage errors
+    }
+
     void (async () => {
       const next = await run("startup", () => Workspace.state());
       if (next) {
@@ -786,6 +959,21 @@
         {/each}
       </Tabs.List>
     </Tabs.Root>
+
+    {#if model.tabs.length > 1 && totalUnread > 0}
+      <span
+        class="tab-count total-unread"
+        title={`${totalUnread} belum dibaca lintas akun`}
+        aria-label={`${totalUnread} belum dibaca lintas akun`}
+      >{totalUnread > 99 ? "99+" : totalUnread}</span>
+    {/if}
+    {#if (model.waiting?.length ?? 0) > 0}
+      <span
+        class="tab-count total-unread"
+        title={model.waiting.map((item) => `${item.profile}: ${item.chat}`).join("\n")}
+        aria-label={`${model.waiting.length} chat menunggu balasan`}
+      >⏳ {model.waiting.length}</span>
+    {/if}
 
     <button
       type="button"
@@ -1000,6 +1188,84 @@
       </div>
     </div>
   {/if}
+
+  <!-- DEVICE TEST MODAL -->
+<Dialog.Root bind:open={deviceOpen} onOpenChange={(open) => { deviceOpen = open; if (!open) { stopAllDev(); devMsg = ""; } }}>
+  <Dialog.Portal>
+    <Dialog.Overlay class="modal-backdrop" />
+    <Dialog.Content class="modal" aria-labelledby="device-title">
+      <div class="modal-header">
+        <div class="modal-header-info">
+          <div>
+            <Dialog.Title id="device-title" class="modal-title">Tes Perangkat</Dialog.Title>
+            <p class="modal-desc">Pastikan kamera, mikrofon, speaker, dan berbagi layar berfungsi.</p>
+          </div>
+        </div>
+      </div>
+      <div style="display:flex; flex-direction:column; gap:12px;">
+        <div style="display:flex; gap:8px; flex-wrap:wrap;">
+          <button class="btn btn-secondary" type="button" onclick={toggleDevCam}>{devCamOn ? "Matikan Kamera" : "Tes Kamera"}</button>
+          <button class="btn btn-secondary" type="button" onclick={toggleDevMic}>{devMicOn ? "Matikan Mikrofon" : "Tes Mikrofon"}</button>
+          <button class="btn btn-secondary" type="button" onclick={testDevSpeaker}>Tes Speaker</button>
+          <button class="btn btn-secondary" type="button" onclick={toggleDevScreen}>{devScreenOn ? "Stop Berbagi Layar" : "Tes Berbagi Layar"}</button>
+        </div>
+        {#if devMicOn}
+          <div>
+            <div style="font-size:12px; margin-bottom:4px;">Level mikrofon: {devMicLevel}%</div>
+            <div style="height:8px; background:var(--border); border-radius:4px; overflow:hidden;">
+              <div style="height:100%; width:{devMicLevel}%; background:var(--accent);"></div>
+            </div>
+          </div>
+        {/if}
+        <video bind:this={devVideo} autoplay playsinline muted style="display:{devCamOn ? 'block' : 'none'}; width:100%; max-height:240px; border-radius:8px; background:#000;"></video>
+        <video bind:this={devScreenVideo} autoplay playsinline muted style="display:{devScreenOn ? 'block' : 'none'}; width:100%; max-height:240px; border-radius:8px; background:#000;"></video>
+        {#if devMsg}
+          <p class="modal-desc">{devMsg}</p>
+        {/if}
+      </div>
+      <div class="modal-footer">
+        <div class="modal-footer-btns">
+          <Dialog.Close class="btn btn-primary" type="button" onclick={closeDeviceTest}>Tutup</Dialog.Close>
+        </div>
+      </div>
+    </Dialog.Content>
+  </Dialog.Portal>
+</Dialog.Root>
+
+<!-- FIRST-RUN WIZARD MODAL -->
+  <Dialog.Root bind:open={onboardOpen}>
+    <Dialog.Portal>
+      <Dialog.Overlay class="modal-backdrop" />
+      <Dialog.Content class="modal modal-sm" aria-labelledby="onboard-title">
+        <div class="modal-header">
+          <div class="modal-header-info">
+            <div>
+              <Dialog.Title id="onboard-title" class="modal-title">Selamat Datang di WhatsGUI</Dialog.Title>
+              <p class="modal-subtitle">Beberapa hal singkat sebelum mulai.</p>
+            </div>
+          </div>
+          <Dialog.Close class="modal-close-btn" type="button" aria-label="Tutup" title="Tutup (Esc)">
+            <X size={14} strokeWidth={2} />
+          </Dialog.Close>
+        </div>
+        <div class="modal-body">
+          <ul class="info-alert" style="display:block; margin:0; padding-left:28px;">
+            <li>Setiap tab adalah profil WhatsApp dengan sesi WebView2 sendiri.</li>
+            <li>Klik ikon tray untuk membuka jendela; tutup jendela = tetap berjalan di tray.</li>
+            <li>Atur tema, notifikasi, DND, dan fitur tambahan di Pengaturan.</li>
+            <li>Pembaruan aplikasi ada di Pengaturan → Pemeliharaan.</li>
+          </ul>
+        </div>
+        <div class="modal-footer">
+          <div class="modal-footer-btns">
+            <Dialog.Close class="btn btn-primary" type="button" onclick={finishOnboarding}>
+              Mulai
+            </Dialog.Close>
+          </div>
+        </div>
+      </Dialog.Content>
+    </Dialog.Portal>
+  </Dialog.Root>
 
   <!-- RELEASE NOTES MODAL -->
   <Dialog.Root bind:open={updateNotesOpen}>
@@ -1449,6 +1715,89 @@
                       checked={features.sortDownloads}
                       onCheckedChange={(checked) => void setFeature("sortDownloads", checked)}
                       aria-label="Kelompokkan unduhan per jenis"
+                    >
+                      <Switch.Thumb class="bits-switch-thumb" />
+                    </Switch.Root>
+                  </div>
+
+                  <div class="setting-item">
+                    <div class="setting-item-info">
+                      <span class="setting-item-label">Arsip Chat</span>
+                      <p class="setting-item-desc">Ekspor chat aktif atau sampai 100 chat dari profil aktif ke folder arsip (teks), lalu cari isinya.</p>
+                    </div>
+                    <div style="display:flex; gap:8px; flex-wrap:wrap;">
+                      <button class="btn btn-secondary" type="button" disabled={exportBusy} onclick={exportActiveChat}>Ekspor Chat Aktif</button>
+                      <button class="btn btn-secondary" type="button" disabled={exportBusy} onclick={exportAllChats}>Ekspor Semua Chat</button>
+                    </div>
+                  </div>
+
+                  <div class="setting-item">
+                    <div class="setting-item-info">
+                      <span class="setting-item-label">Cari Arsip Chat</span>
+                      <p class="setting-item-desc">Cari kata kunci di semua file ekspor (maksimal 100 hasil).</p>
+                      <div style="display:flex; gap:8px; margin-top:6px;">
+                        <input type="search" placeholder="Kata kunci..." bind:value={exportQuery} onkeydown={(e) => { if (e.key === "Enter") void searchExportArchive(); }} style="flex:1; padding:4px 8px; border-radius:6px; border:1px solid var(--border); background:transparent; color:inherit;" />
+                        <button class="btn btn-secondary" type="button" onclick={searchExportArchive}>Cari</button>
+                      </div>
+                      {#if exportMsg}<p class="setting-item-desc">{exportMsg}</p>{/if}
+                      {#if exportHits.length}
+                        <ul style="margin:6px 0 0; padding-left:16px; max-height:160px; overflow:auto; font-size:12px;">
+                          {#each exportHits as hit}
+                            <li><strong>{hit.chat}</strong>: {hit.line}</li>
+                          {/each}
+                        </ul>
+                      {/if}
+                    </div>
+                  </div>
+
+                  <div class="setting-item">
+                    <div class="setting-item-info">
+                      <span class="setting-item-label">Tes Perangkat</span>
+                      <p class="setting-item-desc">Uji kamera, mikrofon, speaker, dan berbagi layar di jendela ini.</p>
+                    </div>
+                    <button class="btn btn-secondary" type="button" onclick={() => { deviceOpen = true; devMsg = ""; }}>Mulai Tes</button>
+                  </div>
+
+                  <div class="setting-item">
+                    <div class="setting-item-info">
+                      <span class="setting-item-label">Daftar Chat Ringkas</span>
+                      <p class="setting-item-desc">Persempit kolom daftar chat WhatsApp agar area percakapan lebih lega.</p>
+                    </div>
+                    <Switch.Root
+                      class="bits-switch"
+                      checked={features.compactChatList}
+                      onCheckedChange={(checked) => void setFeature("compactChatList", checked)}
+                      aria-label="Daftar chat ringkas"
+                    >
+                      <Switch.Thumb class="bits-switch-thumb" />
+                    </Switch.Root>
+                  </div>
+
+                  <div class="setting-item">
+                    <div class="setting-item-info">
+                      <span class="setting-item-label">Bebaskan RAM Profil Idle</span>
+                      <p class="setting-item-desc">Hentikan profil yang tidak dibuka selama 15 menit; profil dimulai lagi saat tabnya dipilih. Notifikasi profil idle berhenti selama dihentikan.</p>
+                    </div>
+                    <Switch.Root
+                      class="bits-switch"
+                      checked={features.unloadIdle}
+                      onCheckedChange={(checked) => void setFeature("unloadIdle", checked)}
+                      aria-label="Bebaskan RAM profil idle"
+                    >
+                      <Switch.Thumb class="bits-switch-thumb" />
+                    </Switch.Root>
+                  </div>
+
+                  <div class="setting-item">
+                    <div class="setting-item-info">
+                      <span class="setting-item-label">Folder Unduhan per Chat</span>
+                      <p class="setting-item-desc">Simpan unduhan ke subfolder bernama chat yang sedang terbuka (diutamakan daripada pengelompokan per jenis).</p>
+                    </div>
+                    <Switch.Root
+                      class="bits-switch"
+                      checked={features.sortChatDownloads}
+                      onCheckedChange={(checked) => void setFeature("sortChatDownloads", checked)}
+                      aria-label="Folder unduhan per chat"
                     >
                       <Switch.Thumb class="bits-switch-thumb" />
                     </Switch.Root>

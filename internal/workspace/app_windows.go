@@ -1,6 +1,10 @@
 package workspace
 
-import "github.com/egoist/mygo"
+import (
+	"os"
+
+	"github.com/egoist/mygo"
+)
 
 func Run() error {
 	// Only the workspace takes the lock; --profile workers enter profile.Run.
@@ -12,11 +16,21 @@ func Run() error {
 		return err
 	}
 	mygo.Bind(workspace)
+	go func() { _ = registerProtocol() }()
 	go workspace.autoPruneCaches()
-	mygo.App.OnSecondInstance(func([]string, string) {
+	mygo.App.OnSecondInstance(func(args []string, _ string) {
 		workspace.showWindow()
+		if link := firstDeepLink(args); link != "" {
+			go func() { _ = workspace.navigateActiveProfile(link) }()
+		}
 	})
 	mygo.App.WhenReady(func() {
+		// The workspace window runs WebView2 in this process; a crash before the
+		// first profile is ready may have come from here, so use software
+		// rendering for this process too on that start.
+		if workspace.crashFallbackNeeded() {
+			_ = os.Setenv("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", "--autoplay-policy=no-user-gesture-required --disable-gpu")
+		}
 		win := mygo.NewWindow(mygo.WindowOptions{
 			Title: "WhatsApp Workspace", Width: 1280, Height: 860,
 			MinWidth: 720, MinHeight: 540, StateKey: "workspace",
@@ -25,6 +39,18 @@ func Run() error {
 			Page: mygo.PageOptions{ZoomControl: true},
 		})
 		workspace.window = win
+		// The shell's device test modal asks for camera/microphone; grant
+		// those (and notifications) to our own page only.
+		win.Page().SetPermissionHandler(func(req mygo.PermissionRequest) bool {
+			for _, p := range req.Permissions {
+				switch p {
+				case mygo.PermissionCamera, mygo.PermissionMicrophone, mygo.PermissionNotifications:
+				default:
+					return false
+				}
+			}
+			return len(req.Permissions) > 0
+		})
 		// MyGo restores partially visible windows too. Fit before Show so an
 		// oversized/restored window cannot leave its caption controls off-screen.
 		if !win.IsMaximized() && !win.IsFullScreen() {
@@ -54,6 +80,7 @@ func Run() error {
 		win.Show()
 		workspace.setupTray()
 		workspace.applyGlobalShortcut()
+		go workspace.watchIdleProfiles()
 		go workspace.checkUpdatesOnStartup()
 	})
 	return mygo.App.Run()

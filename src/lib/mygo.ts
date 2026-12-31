@@ -53,6 +53,13 @@ export interface DownloadPrompt {
   source: string;
 }
 
+/** ExportHit is one matching line from an exported chat file. */
+export interface ExportHit {
+  file: string;
+  chat: string;
+  line: string;
+}
+
 /**
  * FeatureSettings are optional behaviours the workspace applies to every
  * profile. They live in features.json beside tabs.json.
@@ -69,6 +76,9 @@ export interface FeatureSettings {
   processPerSite: boolean;
   showShortcut: string;
   proxy: string;
+  sortChatDownloads: boolean;
+  compactChatList: boolean;
+  unloadIdle: boolean;
 }
 
 /** MediaDevice is a microphone or camera of the profile. */
@@ -112,6 +122,7 @@ export interface NotificationSoundUpdate {
 export interface State {
   tabs: Tab[];
   activeId: string;
+  waiting: WaitingItem[];
 }
 
 export interface Tab {
@@ -166,6 +177,13 @@ export interface Userscript {
   enabled: boolean;
   code: string;
   updatedAt: number;
+}
+
+/** WaitingItem is one chat whose last visible message was sent by us. */
+export interface WaitingItem {
+  profileId: string;
+  profile: string;
+  chat: string;
 }
 
 // ---- Services ----
@@ -223,6 +241,10 @@ export const Workspace = {
   downloadPreview: bind<[string], string>("Workspace.DownloadPreview", (id: string) => [id]),
   /** Downloads lists the downloads of every profile, newest first. */
   downloads: bind<[], DownloadItem[]>("Workspace.Downloads", () => []),
+  /** ExportAllChats exports up to 100 chats from the active profile one by one. */
+  exportAllChats: bind<[], void>("Workspace.ExportAllChats", () => []),
+  /** ExportCurrentChat exports the chat open in the active profile. */
+  exportCurrentChat: bind<[], void>("Workspace.ExportCurrentChat", () => []),
   /** Features returns the saved feature toggles. */
   features: bind<[], FeatureSettings>("Workspace.Features", () => []),
   /** GetDND returns the saved Do Not Disturb settings. */
@@ -246,6 +268,11 @@ export const Workspace = {
   mediaDevices: bind<[], MediaSettings>("Workspace.MediaDevices", () => []),
   /** NotificationSoundPreview reads the saved tone or an unapplied file choice. */
   notificationSoundPreview: bind<[string, string, number], string>("Workspace.NotificationSoundPreview", (id: string, kind: string, selection: number) => [id, kind, selection]),
+  /**
+   * OpenDeepLink routes a whatsapp://, wa.me or api.whatsapp.com link to the
+   * active profile's page.
+   */
+  openDeepLink: bind<[string], void>("Workspace.OpenDeepLink", (raw: string) => [raw]),
   /**
    * OpenDevTools opens the web inspector of the active profile, also in builds
    * made for release.
@@ -274,8 +301,12 @@ export const Workspace = {
   remove: bind<[string], State>("Workspace.Remove", (id: string) => [id]),
   rename: bind<[string, string], State>("Workspace.Rename", (id: string, name: string) => [id, name]),
   resize: bind<[Bounds], void>("Workspace.Resize", (bounds: Bounds) => [bounds]),
+  /** RouteActiveURL loads a web.whatsapp.com URL in the active profile page. */
+  routeActiveURL: bind<[string], void>("Workspace.RouteActiveURL", (link: string) => [link]),
   /** SaveUserscript creates a new userscript (when id is empty) or updates an existing one. */
   saveUserscript: bind<[string, string], Userscript[]>("Workspace.SaveUserscript", (id: string, code: string) => [id, code]),
+  /** SearchExports searches all exported chat files for a keyword. */
+  searchExports: bind<[string], ExportHit[]>("Workspace.SearchExports", (query: string) => [query]),
   /**
    * SetDND saves the Do Not Disturb settings. While they are active, popups and
    * their sound are dropped; the unread counts keep updating.

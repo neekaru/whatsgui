@@ -38,6 +38,7 @@ type Message struct {
 	AudioID string        `json:"audioId,omitempty"`
 	VideoID string        `json:"videoId,omitempty"`
 	Count   int           `json:"count,omitempty"`
+	Waiting []string      `json:"waiting,omitempty"`
 	Err     string        `json:"err,omitempty"`
 	// Dir is the folder this profile saves downloads to.
 	Dir string `json:"dir,omitempty"`
@@ -71,6 +72,7 @@ type Command struct {
 	AudioID         string                     `json:"audioId"`
 	VideoID         string                     `json:"videoId"`
 	Theme           string                     `json:"theme"`
+	URL             string                     `json:"url,omitempty"`
 	Dir             string                     `json:"dir"`
 	Name            string                     `json:"name,omitempty"`
 	Accept          bool                       `json:"accept,omitempty"`
@@ -78,6 +80,8 @@ type Command struct {
 	Sounds          *NotificationSoundsPayload `json:"sounds,omitempty"`
 	UndoSend        bool                       `json:"undoSend,omitempty"`
 	SortDownloads   bool                       `json:"sortDownloads,omitempty"`
+	SortChats       bool                       `json:"sortChats,omitempty"`
+	CompactChatList bool                       `json:"compactChatList,omitempty"`
 	PrivacyBlur     bool                       `json:"privacyBlur,omitempty"`
 	FocusMode       bool                       `json:"focusMode,omitempty"`
 	HideMutedStatus bool                       `json:"hideMutedStatus,omitempty"`
@@ -135,7 +139,11 @@ func (c *connection) receive() (Command, error) {
 		if !validUserscripts(cmd.Userscripts) {
 			return cmd, errors.New("daftar userscript tidak valid")
 		}
-	case "reload", "devtools", "snapshot", "features":
+	case "reload", "devtools", "snapshot", "features", "exportChat", "exportAll":
+	case "navigate":
+		if !strings.HasPrefix(cmd.URL, "https://web.whatsapp.com/") {
+			return cmd, errors.New("tautan navigasi tidak valid")
+		}
 	case "click":
 		if len(cmd.Token) > 128 {
 			return cmd, errors.New("token notifikasi terlalu panjang")
@@ -188,6 +196,41 @@ type ProfileBridge struct {
 	gm        *gmStorage
 	ctx       context.Context
 	soundData func(kind string) string
+	onChat    func(string)
+	onWaiting func(string, bool)
+}
+
+// SetWaiting reports whether the open chat's last message is ours.
+func (b *ProfileBridge) SetWaiting(chat string, waiting bool) error {
+	chat = strings.TrimSpace(chat)
+	if utf8.RuneCountInString(chat) > 80 || strings.ContainsAny(chat, "\r\n\x00") {
+		return errors.New("nama chat tidak valid")
+	}
+	if b.onWaiting != nil {
+		b.onWaiting(chat, waiting)
+	}
+	return nil
+}
+
+// ExportChat writes the current chat transcript to the shared archive folder.
+func (b *ProfileBridge) ExportChat(title, content string) error {
+	if utf8.RuneCountInString(title) > 80 {
+		return errors.New("judul chat terlalu panjang")
+	}
+	_, err := writeExport(title, content)
+	return err
+}
+
+// SetActiveChat reports the chat open in the page, for per-chat download folders.
+func (b *ProfileBridge) SetActiveChat(name string) error {
+	name = strings.TrimSpace(name)
+	if utf8.RuneCountInString(name) > 80 || strings.ContainsAny(name, "\r\n\x00") {
+		return errors.New("nama chat tidak valid")
+	}
+	if b.onChat != nil {
+		b.onChat(name)
+	}
+	return nil
 }
 
 func (b *ProfileBridge) Notify(title, body, token string, silent bool, encodedImage string) error {

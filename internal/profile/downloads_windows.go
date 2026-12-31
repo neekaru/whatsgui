@@ -71,6 +71,8 @@ type downloadManager struct {
 	confirm    func(DownloadPrompt) downloadDecision
 	allowStart func() bool
 	sortByType bool
+	sortByChat bool
+	chatName   func() string
 }
 
 func newDownloadManager(send func(Message) error, file string) *downloadManager {
@@ -182,6 +184,68 @@ func (d *downloadManager) setSortByType(on bool) {
 	d.mu.Unlock()
 }
 
+// setSortByChat groups later downloads into a subfolder per open chat.
+func (d *downloadManager) setSortByChat(on bool) {
+	d.mu.Lock()
+	d.sortByChat = on
+	d.mu.Unlock()
+}
+
+// setChatName supplies the chat currently open in the page.
+func (d *downloadManager) setChatName(fn func() string) {
+	d.mu.Lock()
+	d.chatName = fn
+	d.mu.Unlock()
+}
+
+// targetDir picks the folder a download goes to, honouring the chat and file
+// kind grouping toggles (chat wins when both are on).
+func (d *downloadManager) targetDir(dir, name string) string {
+	d.mu.Lock()
+	byChat, byType, chat := d.sortByChat, d.sortByType, ""
+	if d.chatName != nil {
+		chat = d.chatName()
+	}
+	d.mu.Unlock()
+	if byChat {
+		if folder := chatFolder(chat); folder != "" {
+			return filepath.Join(dir, folder)
+		}
+	}
+	if !byType {
+		return dir
+	}
+	return filepath.Join(dir, downloadCategory(name))
+}
+
+// chatFolder turns a chat title into a safe single folder name.
+func chatFolder(name string) string {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return ""
+	}
+	if r := []rune(name); len(r) > 60 {
+		name = string(r[:60])
+	}
+	name = strings.Map(func(r rune) rune {
+		if r < 0x20 || r == 0x7f || strings.ContainsRune(`<>:"/\|?*`, r) {
+			return -1
+		}
+		return r
+	}, name)
+	name = strings.TrimSpace(strings.TrimRight(name, " ."))
+	if name == "" || name == "." || name == ".." || name == "unduhan" {
+		return ""
+	}
+	switch strings.ToLower(name) {
+	case "con", "prn", "aux", "nul",
+		"com1", "com2", "com3", "com4", "com5", "com6", "com7", "com8", "com9",
+		"lpt1", "lpt2", "lpt3", "lpt4", "lpt5", "lpt6", "lpt7", "lpt8", "lpt9":
+		name = "chat-" + name
+	}
+	return name
+}
+
 // downloadCategory is the subfolder a download of name belongs to.
 func downloadCategory(name string) string {
 	switch strings.ToLower(strings.TrimPrefix(path.Ext(name), ".")) {
@@ -279,7 +343,7 @@ func (d *downloadManager) begin(e *mygo.DownloadEvent) {
 	if confirm != nil {
 		// Dir carries the base folder the user picked, so an echoed decision is
 		// sorted again below exactly once; Path previews the sorted target.
-		previewDir := d.sortedDir(dir, name)
+		previewDir := d.targetDir(dir, name)
 		decision := confirm(DownloadPrompt{
 			ID:     id,
 			Name:   name,
@@ -304,7 +368,7 @@ func (d *downloadManager) begin(e *mygo.DownloadEvent) {
 			name = safeFileName(decision.Name)
 		}
 	}
-	dir = d.sortedDir(dir, name)
+	dir = d.targetDir(dir, name)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		e.PreventDefault()
 		d.fail(name, "folder unduhan tidak dapat dibuat: "+err.Error())

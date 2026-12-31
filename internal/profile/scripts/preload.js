@@ -1565,3 +1565,119 @@ html.__workspace-focus #pane-side [role="listitem"]:hover { filter: none; }`;
   document.addEventListener('DOMContentLoaded', check);
   check();
 })();
+
+// --- compact_chat_list.js ---
+(() => {
+  if (location.origin !== 'https://web.whatsapp.com' || window !== window.top) return;
+  if (window.__workspaceCompactChatHooked) return;
+  window.__workspaceCompactChatHooked = true;
+  const style = document.createElement('style');
+  style.textContent = 'html[data-wg-compact] #side { width: 280px !important; min-width: 280px !important; max-width: 280px !important; flex: 0 0 280px !important; }';
+  const mount = () => {
+    if (!style.isConnected && document.head) document.head.appendChild(style);
+    const apply = (on) => {
+      if (on) document.documentElement.setAttribute('data-wg-compact', '');
+      else document.documentElement.removeAttribute('data-wg-compact');
+    };
+    const prev = window.__workspaceApplyFeatures;
+    const applyFrom = (f) => apply(f?.compactChatList === true && f?.safeMode !== true);
+    if (!window.__workspaceApplyFeaturesHooked) {
+      window.__workspaceApplyFeaturesHooked = true;
+      window.__workspaceApplyFeatures = (f) => {
+        window.__workspaceFeatures = f;
+        applyFrom(f);
+        prev?.(f);
+      };
+    }
+    applyFrom(window.__workspaceFeatures);
+  };
+  if (document.head) mount();
+  else document.addEventListener('DOMContentLoaded', mount, { once: true });
+})();
+
+// --- active_chat.js ---
+(() => {
+  if (location.origin !== 'https://web.whatsapp.com' || window !== window.top) return;
+  if (window.__workspaceActiveChat) return;
+  window.__workspaceActiveChat = true;
+  let last = '';
+  const send = (name) => {
+    if (name === last) return;
+    last = name;
+    window.mygo?.call('ProfileBridge.SetActiveChat', name).catch(() => {});
+  };
+  const report = () => {
+    const header = document.querySelector('#main header');
+    if (!header) { send(''); return; }
+    const node = header.querySelector('[dir="auto"]');
+    const text = (node?.textContent || header.getAttribute('aria-label') || '').trim().split('\n')[0].slice(0, 80);
+    send(text);
+  };
+  setInterval(report, 2000);
+  document.addEventListener('DOMContentLoaded', report);
+  window.addEventListener('load', report);
+  report();
+})();
+
+// --- waiting_and_export.js ---
+(() => {
+  if (location.origin !== 'https://web.whatsapp.com' || window !== window.top) return;
+  if (window.__workspaceWaitingExportHooked) return;
+  window.__workspaceWaitingExportHooked = true;
+
+  let lastKey = '';
+  const reportWaiting = () => {
+    const header = document.querySelector('#main header');
+    if (!header) return;
+    const titleNode = header.querySelector('[dir="auto"]');
+    const chat = (titleNode?.textContent || '').trim().split('\n')[0].slice(0, 80);
+    if (!chat) return;
+    const msgs = document.querySelectorAll('#main .message-in, #main .message-out');
+    if (!msgs.length) return;
+    const last = msgs[msgs.length - 1];
+    const waiting = last.classList.contains('message-out');
+    const key = chat + '\u0000' + (waiting ? '1' : '0');
+    if (key === lastKey) return;
+    lastKey = key;
+    window.mygo?.call('ProfileBridge.SetWaiting', chat, waiting).catch(() => {});
+  };
+  setInterval(reportWaiting, 3000);
+  document.addEventListener('DOMContentLoaded', reportWaiting);
+
+  const scrapeActiveChat = () => {
+    const header = document.querySelector('#main header');
+    const title = (header?.querySelector('[dir="auto"]')?.textContent || '').trim().split('\n')[0].slice(0, 80) || 'chat';
+    const nodes = document.querySelectorAll('#main .message-in, #main .message-out');
+    const lines = [];
+    for (const node of nodes) {
+      const outgoing = node.classList.contains('message-out');
+      const textNode = node.querySelector('span.selectable-text.copyable-text') || node;
+      const text = (textNode.innerText || textNode.textContent || '').trim();
+      if (text) lines.push((outgoing ? 'Saya' : 'Mereka') + ': ' + text);
+    }
+    if (!lines.length) return null;
+    return { title, content: lines.join('\n') };
+  };
+
+  window.__workspaceExportCurrentChat = async () => {
+    const data = scrapeActiveChat();
+    if (!data) return;
+    await window.mygo?.call('ProfileBridge.ExportChat', data.title, data.content).catch(() => {});
+  };
+
+  window.__workspaceBulkExportChats = async () => {
+    if (window.__workspaceBulkRunning) return;
+    window.__workspaceBulkRunning = true;
+    try {
+      const rows = Array.from(document.querySelectorAll('#pane-side [role="listitem"]')).slice(0, 100);
+      for (const row of rows) {
+        row.click();
+        await new Promise((resolve) => setTimeout(resolve, 1800));
+        await window.__workspaceExportCurrentChat?.();
+        await new Promise((resolve) => setTimeout(resolve, 300));
+      }
+    } finally {
+      window.__workspaceBulkRunning = false;
+    }
+  };
+})();

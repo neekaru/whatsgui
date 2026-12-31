@@ -42,24 +42,28 @@ type Tab struct {
 }
 
 type State struct {
-	Tabs     []Tab  `json:"tabs"`
-	ActiveID string `json:"activeId"`
+	Tabs     []Tab         `json:"tabs"`
+	ActiveID string        `json:"activeId"`
+	Waiting  []WaitingItem `json:"waiting"`
 }
 
 // FeatureSettings are optional behaviours the workspace applies to every
 // profile. They live in features.json beside tabs.json.
 type FeatureSettings struct {
-	UndoSend         bool   `json:"undoSend"`
-	SortDownloads    bool   `json:"sortDownloads"`
-	PrivacyBlur      bool   `json:"privacyBlur"`
-	FocusMode        bool   `json:"focusMode"`
-	HideMutedStatus  bool   `json:"hideMutedStatus"`
-	WebRTCShield     bool   `json:"webRTCShield"`
-	AutoCleanupCache bool   `json:"autoCleanupCache"`
-	DisableGpu       bool   `json:"disableGpu"`
-	ProcessPerSite   bool   `json:"processPerSite"`
-	ShowShortcut     string `json:"showShortcut"`
-	Proxy            string `json:"proxy"`
+	UndoSend          bool   `json:"undoSend"`
+	SortDownloads     bool   `json:"sortDownloads"`
+	PrivacyBlur       bool   `json:"privacyBlur"`
+	FocusMode         bool   `json:"focusMode"`
+	HideMutedStatus   bool   `json:"hideMutedStatus"`
+	WebRTCShield      bool   `json:"webRTCShield"`
+	AutoCleanupCache  bool   `json:"autoCleanupCache"`
+	DisableGpu        bool   `json:"disableGpu"`
+	ProcessPerSite    bool   `json:"processPerSite"`
+	ShowShortcut      string `json:"showShortcut"`
+	Proxy             string `json:"proxy"`
+	SortChatDownloads bool   `json:"sortChatDownloads"`
+	CompactChatList   bool   `json:"compactChatList"`
+	UnloadIdle        bool   `json:"unloadIdle"`
 }
 
 type Bounds struct {
@@ -139,9 +143,68 @@ type Workspace struct {
 	sounds             map[string]*notificationSoundStore
 	updater            *updaterState
 	features           FeatureSettings
+	waiting            map[string][]string
 	featuresFile       string
 	safeMode           bool
 	shortcutRegistered string
+	crashMu            sync.Mutex
+	crashMarker        string
+	crashRecovered     bool
+	lastUsed           map[string]time.Time
+}
+
+// idleVictims lists running profiles that are not active and have been idle
+// longer than threshold.
+func idleVictims(now time.Time, active string, lastUsed map[string]time.Time, running map[string]*profileProcess, threshold time.Duration) []string {
+	var victims []string
+	for id := range running {
+		if id == active {
+			continue
+		}
+		if used, ok := lastUsed[id]; ok && now.Sub(used) >= threshold {
+			victims = append(victims, id)
+		}
+	}
+	slices.Sort(victims)
+	return victims
+}
+
+// watchIdleProfiles stops workers that have not been viewed for 15 minutes
+// when the unloadIdle toggle is on; they start again when selected.
+func (w *Workspace) watchIdleProfiles() {
+	for {
+		time.Sleep(time.Minute)
+		if w.closing.Load() || !w.Features().UnloadIdle {
+			continue
+		}
+		w.mu.Lock()
+		victims := idleVictims(time.Now(), w.data.ActiveID, w.lastUsed, w.processes, 15*time.Minute)
+		for _, id := range victims {
+			w.stop(id)
+			delete(w.lastUsed, id)
+		}
+		w.mu.Unlock()
+	}
+}
+
+// crashFallbackNeeded reports whether the previous start ended before the
+// first profile was ready. It is read by beginProfile for browser arguments.
+func (w *Workspace) crashFallbackNeeded() bool {
+	w.crashMu.Lock()
+	defer w.crashMu.Unlock()
+	return w.crashRecovered
+}
+
+// clearCrashMarker marks the start as healthy; a crash before the first
+// profile becomes ready keeps it so the next start uses software rendering.
+func (w *Workspace) clearCrashMarker() {
+	w.crashMu.Lock()
+	defer w.crashMu.Unlock()
+	if w.crashMarker != "" {
+		_ = os.Remove(w.crashMarker)
+		w.crashMarker = ""
+	}
+	w.crashRecovered = false
 }
 
 func openWorkspace() (*Workspace, error) {
@@ -172,6 +235,14 @@ func openWorkspace() (*Workspace, error) {
 		updater:      newUpdaterState(),
 		featuresFile: filepath.Join(dir, "features.json"),
 		safeMode:     slices.Contains(os.Args[1:], "--safe-mode"),
+		crashMarker:  filepath.Join(dir, "starting.marker"),
+		lastUsed:     make(map[string]time.Time),
+		waiting:      make(map[string][]string),
+	}
+	if _, err := os.Stat(w.crashMarker); err == nil {
+		w.crashRecovered = true
+	} else {
+		_ = os.WriteFile(w.crashMarker, []byte("1"), 0o600)
 	}
 	if data, err := os.ReadFile(w.featuresFile); err == nil {
 		if err := json.Unmarshal(data, &w.features); err != nil {
@@ -312,7 +383,13 @@ func writeFileAtomic(path string, data []byte) error {
 }
 
 func (w *Workspace) snapshot() State {
-	return State{Tabs: slices.Clone(w.data.Tabs), ActiveID: w.data.ActiveID}
+	state := State{Tabs: slices.Clone(w.data.Tabs), ActiveID: w.data.ActiveID}
+	for _, tab := range w.data.Tabs {
+		for _, chat := range w.waiting[tab.ID] {
+			state.Waiting = append(state.Waiting, WaitingItem{ProfileID: tab.ID, Profile: tab.Name, Chat: chat})
+		}
+	}
+	return state
 }
 func (w *Workspace) index(id string) int {
 	return slices.IndexFunc(w.data.Tabs, func(t Tab) bool { return t.ID == id })
@@ -414,6 +491,20 @@ func (w *Workspace) startBackgroundProfiles(initial State) {
 	}
 }
 
+// RouteActiveURL loads a web.whatsapp.com URL in the active profile page.
+func (w *Workspace) RouteActiveURL(link string) error {
+	if !strings.HasPrefix(link, "https://web.whatsapp.com/") {
+		return errors.New("tautan WhatsApp tidak valid")
+	}
+	w.mu.Lock()
+	p := w.processes[w.data.ActiveID]
+	w.mu.Unlock()
+	if p == nil {
+		return errors.New("profil aktif belum berjalan")
+	}
+	return w.sendCommand(p, profile.Command{Action: "navigate", URL: link})
+}
+
 // OpenExternalURL opens an http/https link in the user's default browser.
 func (w *Workspace) OpenExternalURL(rawURL string) error {
 	parsed, err := url.Parse(strings.TrimSpace(rawURL))
@@ -429,9 +520,11 @@ func featureCommand(f FeatureSettings) profile.Command {
 		Action:          "features",
 		UndoSend:        f.UndoSend,
 		SortDownloads:   f.SortDownloads,
+		SortChats:       f.SortChatDownloads,
 		PrivacyBlur:     f.PrivacyBlur,
 		FocusMode:       f.FocusMode,
 		HideMutedStatus: f.HideMutedStatus,
+		CompactChatList: f.CompactChatList,
 		WebRTCShield:    f.WebRTCShield,
 	}
 }
@@ -652,6 +745,9 @@ func (w *Workspace) Activate(id string) (State, error) {
 	}
 	if err := w.start(id); err != nil {
 		return State{}, err
+	}
+	if w.lastUsed != nil {
+		w.lastUsed[id] = time.Now()
 	}
 	state := w.snapshot()
 	state.ActiveID = id
@@ -938,8 +1034,12 @@ func (w *Workspace) beginProfile(id string) (*profileProcess, error) {
 	if w.safeMode {
 		features = FeatureSettings{}
 	}
+	args := browserArguments(features)
+	if w.crashFallbackNeeded() {
+		args += " --disable-gpu"
+	}
 	cmd.Env = append(os.Environ(),
-		"WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS="+browserArguments(features),
+		"WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS="+args,
 		profile.EnvProfileData+"="+root,
 	)
 	input, err := cmd.StdinPipe()
@@ -997,6 +1097,9 @@ func (w *Workspace) beginProfile(id string) (*profileProcess, error) {
 		return nil, err
 	}
 	w.processes[id] = p
+	if w.lastUsed != nil {
+		w.lastUsed[id] = time.Now()
+	}
 	go func() {
 		scanner := bufio.NewScanner(out)
 		// Dialog backdrops and photo notifications exceed the default 64 KiB
@@ -1032,6 +1135,8 @@ func (w *Workspace) beginProfile(id string) (*profileProcess, error) {
 					close(p.chatReady)
 				}
 				w.setUnread(id, msg.Count)
+			case "waiting":
+				w.setWaitingProfile(id, msg.Waiting)
 			case "error":
 				WorkerError.Emit(w.window, msg.Body)
 			case "external":
@@ -1124,6 +1229,10 @@ func (w *Workspace) finishProfile(id string, p *profileProcess, hwnd uintptr, er
 	if err == nil {
 		p.hwnd = hwnd
 		p.foregroundUntil = time.Now().Add(15 * time.Second)
+		if w.lastUsed != nil {
+			w.lastUsed[id] = time.Now()
+		}
+		w.clearCrashMarker()
 		return nil
 	}
 	p.stopping.Store(true)
@@ -1189,6 +1298,7 @@ func (w *Workspace) close() bool {
 	if !w.closing.CompareAndSwap(false, true) {
 		return false
 	}
+	w.clearCrashMarker()
 	w.hideWindow()
 	w.shutdownTray()
 

@@ -57,6 +57,9 @@ type worker struct {
 	retryCount       int
 	featuresMu       sync.Mutex
 	features         pageFeatures
+	activeChat       atomic.Value
+	waitingMu        sync.Mutex
+	waiting          map[string]bool
 }
 
 // pageFeatures are the optional behaviours pushed into the page preload.
@@ -65,6 +68,7 @@ type pageFeatures struct {
 	PrivacyBlur     bool `json:"privacyBlur"`
 	FocusMode       bool `json:"focusMode"`
 	HideMutedStatus bool `json:"hideMutedStatus"`
+	CompactChatList bool `json:"compactChatList"`
 	WebRTCShield    bool `json:"webRTCShield"`
 	SafeMode        bool `json:"safeMode"`
 }
@@ -75,6 +79,7 @@ func featuresFromCommand(cmd Command) pageFeatures {
 		PrivacyBlur:     cmd.PrivacyBlur,
 		FocusMode:       cmd.FocusMode,
 		HideMutedStatus: cmd.HideMutedStatus,
+		CompactChatList: cmd.CompactChatList,
 		WebRTCShield:    cmd.WebRTCShield,
 		SafeMode:        cmd.SafeMode,
 	}
@@ -131,7 +136,7 @@ func Run(name string) error {
 	if start.Sounds != nil {
 		sounds = *start.Sounds
 	}
-	w := &worker{conn: conn, pages: map[*mygo.Page]struct{}{}, ctx: ctx, theme: start.Theme, sounds: sounds, userscripts: start.Userscripts, name: name, features: featuresFromCommand(start)}
+	w := &worker{conn: conn, pages: map[*mygo.Page]struct{}{}, ctx: ctx, theme: start.Theme, sounds: sounds, userscripts: start.Userscripts, name: name, features: featuresFromCommand(start), waiting: map[string]bool{}}
 	// Keep the process identity stable while routing all data to one root.
 	mygo.App.SetName(name)
 	root := os.Getenv(EnvProfileData)
@@ -159,13 +164,20 @@ func Run(name string) error {
 	w.downloads.setConfirm(w.confirmDownload)
 	w.downloads.setAllowStart(w.mainReady.Load)
 	w.downloads.setSortByType(start.SortDownloads)
+	w.downloads.setSortByChat(start.SortChats)
 	w.gm = newGMStorage(filepath.Join(root, "userscript-storage.json"))
 	// Windows creates one WebView2 environment per process, from the app's
 	// first language, when the first window is made: this has to run before,
 	// and changing it later needs a new worker. The user's languages follow
 	// as fallbacks, so Indonesian leads the requests.
 	mygo.App.SetLanguages("id")
-	mygo.Bind(&ProfileBridge{conn: conn, gm: w.gm, ctx: ctx, soundData: w.soundData})
+	w.downloads.setChatName(func() string {
+		name, _ := w.activeChat.Load().(string)
+		return name
+	})
+	mygo.Bind(&ProfileBridge{conn: conn, gm: w.gm, ctx: ctx, soundData: w.soundData, onWaiting: w.setWaiting, onChat: func(name string) {
+		w.activeChat.Store(name)
+	}})
 	mygo.App.WhenReady(func() { w.open(cancel) })
 	return mygo.App.Run()
 }
@@ -244,6 +256,27 @@ func (w *worker) configureWindow(win *mygo.Window) {
 	w.configurePage(page)
 }
 
+// setWaiting updates the profile's waiting-for-reply chat set and tells the
+// workspace.
+func (w *worker) setWaiting(chat string, waiting bool) {
+	w.waitingMu.Lock()
+	if prev, ok := w.waiting[chat]; ok == waiting && prev == waiting {
+		w.waitingMu.Unlock()
+		return
+	}
+	if waiting {
+		w.waiting[chat] = true
+	} else {
+		delete(w.waiting, chat)
+	}
+	names := make([]string, 0, len(w.waiting))
+	for name := range w.waiting {
+		names = append(names, name)
+	}
+	w.waitingMu.Unlock()
+	_ = w.conn.send(Message{Kind: "waiting", Waiting: names})
+}
+
 func (w *worker) configurePage(page *mygo.Page) {
 	page.SetPermissionHandler(requestPermission)
 	// The main page and call popups share this download policy.
@@ -292,6 +325,14 @@ func (w *worker) readCommands(cancel context.CancelFunc) {
 		case "reload":
 			w.resetLoadRetry()
 			w.page.Reload()
+		case "exportChat":
+			w.evalPages("window.__workspaceExportCurrentChat?.()")
+		case "exportAll":
+			w.evalPages("window.__workspaceBulkExportChats?.()")
+		case "navigate":
+			if err := w.page.LoadURL(cmd.URL); err != nil {
+				w.report(err)
+			}
 		case "snapshot":
 			// The workspace shows the result behind its dialogs before hiding
 			// this window, so it must not hold up reload or quit.
@@ -318,6 +359,7 @@ func (w *worker) readCommands(cancel context.CancelFunc) {
 			w.features = featuresFromCommand(cmd)
 			w.featuresMu.Unlock()
 			w.downloads.setSortByType(cmd.SortDownloads)
+			w.downloads.setSortByChat(cmd.SortChats)
 			go w.applyFeatures()
 		case "click":
 			token, err := json.Marshal(cmd.Token)

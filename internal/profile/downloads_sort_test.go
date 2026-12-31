@@ -34,6 +34,32 @@ func TestDownloadCategoryAndSortedDir(t *testing.T) {
 	}
 }
 
+func TestChatFolderAndTargetDir(t *testing.T) {
+	for name, want := range map[string]string{
+		"Budi Santoso": "Budi Santoso",
+		`Grupo: A/B?`:  "Grupo AB",
+		"   ":          "",
+		"\n":           "",
+		"CON":          "chat-CON",
+		"nul":          "chat-nul",
+		"COM1":         "chat-COM1",
+	} {
+		if got := chatFolder(name); got != want {
+			t.Errorf("chatFolder(%q) = %q, want %q", name, got, want)
+		}
+	}
+	dm := &downloadManager{}
+	dm.setChatName(func() string { return "Tim HR" })
+	dm.setSortByType(true)
+	if got := dm.targetDir(`C:\Downloads`, "laporan.pdf"); got != filepath.Join(`C:\Downloads`, "Dokumen") {
+		t.Fatalf("type sorting dir = %q", got)
+	}
+	dm.setSortByChat(true)
+	if got := dm.targetDir(`C:\Downloads`, "laporan.pdf"); got != filepath.Join(`C:\Downloads`, "Tim HR") {
+		t.Fatalf("chat sorting dir = %q", got)
+	}
+}
+
 func TestDownloadSortingPromptEchoesBaseDirOnce(t *testing.T) {
 	dir := t.TempDir()
 	dm := newDownloadManager(func(Message) error { return nil }, filepath.Join(dir, "downloads.json"))
