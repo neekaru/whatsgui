@@ -217,6 +217,27 @@ func TestBackgroundProfileDoesNotBlockWorkspace(t *testing.T) {
 	})
 }
 
+func TestProfileStatusDuringWorkerReplacement(t *testing.T) {
+	p := &profileProcess{}
+	w := &Workspace{
+		data: State{Tabs: []Tab{{ID: "work"}}}, tray: newTrayState(""),
+		processes: map[string]*profileProcess{"work": p}, waiting: make(map[string][]string),
+	}
+	updates := make(chan profileStatus, 1)
+	status := profileStatus{unread: 1}
+	status.publish(updates)
+	status.unread = 2
+	status.waiting = []string{"Chat"}
+	status.publish(updates)
+	w.applyProfileStatus("work", p, <-updates)
+	w.processes["work"] = &profileProcess{}
+	w.applyProfileStatus("work", p, profileStatus{})
+	got := w.snapshot()
+	if got.Tabs[0].Unread != 2 || w.tray.unread != 2 || len(got.Waiting) != 1 || got.Waiting[0].Chat != "Chat" {
+		t.Fatalf("late updates from old worker replaced current status: %+v", got)
+	}
+}
+
 func TestWorkspaceCloseDrainsProfilesTogether(t *testing.T) {
 	w := &Workspace{tray: newTrayState(""), processes: make(map[string]*profileProcess)}
 	draining := make(chan struct{}, 2)

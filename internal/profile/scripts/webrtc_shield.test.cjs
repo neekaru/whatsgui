@@ -2,9 +2,9 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const vm = require('node:vm');
 
-const script = require('./section.cjs').load('webrtc_shield.js');
+const script = require('./section.cjs').loadUserscript('webrtc-shield.user.js');
 
-function install({ shield = true } = {}) {
+function install({ safeMode = false } = {}) {
   const instances = [];
   const addedCandidates = [];
   const listeners = [];
@@ -16,7 +16,7 @@ function install({ shield = true } = {}) {
   FakeRTC.generateCertificate = () => 'cert';
   const window = {
     RTCPeerConnection: FakeRTC,
-    __workspaceFeatures: { webRTCShield: shield, safeMode: false },
+    __workspaceSafeMode: safeMode,
   };
   window.top = window;
   vm.runInNewContext(script, {
@@ -24,7 +24,7 @@ function install({ shield = true } = {}) {
     location: { origin: 'https://web.whatsapp.com' },
     console: { error: () => {} },
   });
-  return { window, instances, addedCandidates, listeners };
+  return { window, instances, addedCandidates, listeners, Native: FakeRTC };
 }
 
 const hostCandidate = 'candidate:1 1 udp 2122260223 192.168.1.5 54321 typ host generation 0';
@@ -50,8 +50,13 @@ test('WebRTC shield masks host and srflx addresses in icecandidate events', () =
   assert.equal(p.addedCandidates[0].candidate.includes('203.0.113.9'), false);
 });
 
-test('WebRTC shield leaves candidates alone when the toggle is off', () => {
-  const p = install({ shield: false });
+test('WebRTC shield leaves candidates alone when safe mode is enabled at runtime or boot', () => {
+  const native = install({ safeMode: true });
+  assert.equal(native.window.RTCPeerConnection, native.Native);
+  assert.equal(native.instances.length, 0);
+
+  const p = install();
+  p.window.__workspaceSafeMode = true;
   const pc = new p.window.RTCPeerConnection();
   let seen = '';
   pc.onicecandidate = (event) => { seen = event.candidate.candidate; };

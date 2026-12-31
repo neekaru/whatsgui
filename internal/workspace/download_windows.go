@@ -261,8 +261,19 @@ func (w *Workspace) profileName(profileID string) string {
 	return ""
 }
 
-func (w *Workspace) queueDownloadPrompt(profileID string, p profile.DownloadPrompt) {
-	profileName := w.profileName(profileID)
+func (w *Workspace) queueDownloadPrompt(profileID string, worker *profileProcess, p profile.DownloadPrompt) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	i := w.index(profileID)
+	if i < 0 || w.processes[profileID] != worker {
+		return
+	}
+	select {
+	case <-worker.done:
+		return
+	default:
+	}
+	profileName := w.data.Tabs[i].Name
 
 	prompt := DownloadPrompt{
 		ID:          p.ID,

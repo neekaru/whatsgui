@@ -15,6 +15,7 @@ func Run() error {
 	if err != nil {
 		return err
 	}
+	startInTray := workspace.features.StartInTray && !workspace.safeMode && firstDeepLink(os.Args[1:]) == ""
 	mygo.Bind(workspace)
 	go func() { _ = registerProtocol() }()
 	go workspace.autoPruneCaches()
@@ -39,8 +40,6 @@ func Run() error {
 			Page: mygo.PageOptions{ZoomControl: true},
 		})
 		workspace.window = win
-		// The shell's device test modal asks for camera/microphone; grant
-		// those (and notifications) to our own page only.
 		win.Page().SetPermissionHandler(func(req mygo.PermissionRequest) bool {
 			for _, p := range req.Permissions {
 				switch p {
@@ -61,8 +60,9 @@ func Run() error {
 				win.SetBounds(fitWorkArea(bounds, area))
 			}
 		}
+		trayReady := workspace.setupTray()
 		workspace.window.OnClose(func(e *mygo.CloseEvent) {
-			if workspace.closing.Load() {
+			if workspace.closing.Load() || !trayReady {
 				return
 			}
 			// Closing the window keeps the app running in the tray, so the
@@ -71,15 +71,16 @@ func Run() error {
 			workspace.hideWindow()
 		})
 		go func() {
-			workspace.mu.Lock()
-			defer workspace.mu.Unlock()
 			if err := workspace.cleanupDeleted(); err != nil {
 				WorkerError.Emit(workspace.window, "Pembersihan data profil masih tertunda: "+err.Error())
 			}
 		}()
-		win.Show()
-		workspace.setupTray()
-		workspace.applyGlobalShortcut()
+		if !startInTray || !trayReady {
+			win.Show()
+		}
+		// Profile placement holds w.mu while dispatching to the main thread.
+		// Never acquire that lock from WhenReady.
+		go workspace.applyGlobalShortcut()
 		go workspace.watchIdleProfiles()
 		go workspace.checkUpdatesOnStartup()
 	})

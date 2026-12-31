@@ -22,8 +22,13 @@ Svelte 5 + Bits UI render the shell.
   message tone, ringtone and audio stickers. Existing profiles start with the
   previous shared settings; changing one no longer changes the others.
   Press *Terapkan* in *Notifikasi* or *Volume* to save that panel's changes.
-- **Downloads** — per-profile download directory, accept/rename prompt,
-  preview, and *open* / *show in folder*.
+- **Downloads** — choose a profile's folder and set sorting by chat or file
+  type in *Pengaturan → Unduhan*. The download prompt and previews are still
+  available from the toolbar.
+- **Settings** — device tests are under *Audio & Video*, exports and search
+  under *Arsip Chat*, memory and rendering options under *Performa*, and
+  proxy, the global shortcut and *Mulai di tray* under *Sistem*. Measure cache size on demand
+  under *Pemeliharaan*.
 - **Userscripts** — `.user.js` manager with an offline-intellisense Monaco
   editor (see below).
 
@@ -61,6 +66,12 @@ Profiles support custom `.user.js` / `.js` scripts managed in **Settings → Use
 
 - `@match` / `@include`, `@run-at` (`document-start`, `document-end`, `document-idle`), and local `@require` modules relative to the `userscripts/` folder.
 - `GM_getValue`, `GM_setValue`, `GM_deleteValue`, `GM_listValues`, `GM_addStyle`, `GM_xmlhttpRequest`, `GM_notification`, `GM_setClipboard`, `GM_openInTab`, `GM_info`, `GM.*`, and `unsafeWindow`.
+
+Open *Pengaturan → Userscript* or the code button in the toolbar to manage
+bundled scripts. Undo Send, Privacy Blur, Focus Mode, muted status hiding,
+the compact chat list and WebRTC Shield are now optional userscripts.
+Previously enabled options migrate automatically without replacing your
+own files. Reload the profile after changing scripts.
 
 Bundled examples live in [`examples/userscripts/`](examples/userscripts/):
 

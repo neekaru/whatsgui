@@ -209,6 +209,12 @@ func runPromotionSmoke(root string) error {
 			failure = json.NewEncoder(os.Stdout).Encode(profile.Message{Kind: "ready", HWND: win.NativeHandle()})
 			go func() {
 				_, _ = io.Copy(io.Discard, input)
+				// The workspace is stopping this worker under w.mu. Last-minute
+				// page events must not prevent the reader from reaching EOF.
+				output := json.NewEncoder(os.Stdout)
+				_ = output.Encode(profile.Message{Kind: "unread", Count: 2})
+				_ = output.Encode(profile.Message{Kind: "waiting", Waiting: []string{"test"}})
+				_ = output.Encode(profile.Message{Kind: "download_ask", Prompt: &profile.DownloadPrompt{ID: "late"}})
 				mygo.App.Quit()
 			}()
 		})

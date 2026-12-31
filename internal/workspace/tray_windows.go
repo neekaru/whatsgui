@@ -9,6 +9,7 @@ import (
 	"image/png"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 
 	"github.com/egoist/mygo"
@@ -40,7 +41,7 @@ func newTrayState(file string) *trayState {
 
 // setupTray adds the icon once the application is ready, and starts the clock
 // that turns the schedule on and off.
-func (w *Workspace) setupTray() {
+func (w *Workspace) setupTray() bool {
 	if w.tray.loadErr != nil {
 		WorkerError.Emit(w.window, "Jangan Ganggu memakai pengaturan bawaan: "+w.tray.loadErr.Error())
 	}
@@ -63,7 +64,7 @@ func (w *Workspace) setupTray() {
 	})
 	if err != nil {
 		WorkerError.Emit(w.window, "Tray tidak tersedia: "+err.Error())
-		return
+		return false
 	}
 	tray.OnClick(w.showWindow)
 	w.tray.mu.Lock()
@@ -71,6 +72,7 @@ func (w *Workspace) setupTray() {
 	w.tray.mu.Unlock()
 	w.refreshTray()
 	go w.watchDND()
+	return true
 }
 
 func (w *Workspace) shutdownTray() {
@@ -96,11 +98,7 @@ func (w *Workspace) showWindow() {
 	w.window.Show()
 	w.window.Restore()
 	w.window.Focus()
-	go func() {
-		w.mu.Lock()
-		defer w.mu.Unlock()
-		w.place()
-	}()
+	go w.place()
 }
 
 // hideWindow keeps the app and its counts running without a window.
@@ -128,26 +126,45 @@ func (w *Workspace) addUnread(delta int) {
 	w.refreshTray()
 }
 
-// setUnread stores what a profile's page reports and tells the UI.
-func (w *Workspace) setUnread(id string, count int) {
-	if w.closing.Load() {
-		return
+type profileStatus struct {
+	unread  int
+	waiting []string
+}
+
+// The pipe reader is the only sender. It must never wait for w.mu: stop holds
+// it while waiting for that same reader to close p.done. Only the latest
+// complete snapshot matters, even when unread and waiting arrive separately.
+func (s profileStatus) publish(updates chan profileStatus) {
+	select {
+	case <-updates:
+	default:
 	}
+	updates <- s
+}
+
+func (w *Workspace) applyProfileStatus(id string, p *profileProcess, status profileStatus) {
 	w.mu.Lock()
 	i := w.index(id)
-	if i < 0 {
+	if i < 0 || w.processes[id] != p || w.closing.Load() {
 		w.mu.Unlock()
 		return
 	}
-	delta := count - w.data.Tabs[i].Unread
-	if delta == 0 {
+	delta := status.unread - w.data.Tabs[i].Unread
+	if delta == 0 && slices.Equal(w.waiting[id], status.waiting) {
 		w.mu.Unlock()
 		return
 	}
-	w.data.Tabs[i].Unread = count
+	w.data.Tabs[i].Unread = status.unread
+	if len(status.waiting) == 0 {
+		delete(w.waiting, id)
+	} else {
+		w.waiting[id] = status.waiting
+	}
 	state := w.snapshot()
 	w.mu.Unlock()
-	w.addUnread(delta)
+	if delta != 0 {
+		w.addUnread(delta)
+	}
 	if w.window != nil && !w.closing.Load() {
 		WorkspaceChanged.Emit(w.window, state)
 	}

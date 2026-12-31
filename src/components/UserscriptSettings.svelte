@@ -21,8 +21,51 @@
 (() => {
   // Tulis kode JavaScript Anda di sini
   console.log("Userscript WhatsApp GUI aktif!");
-})();
+  })();
 `;
+
+  const CATALOGUE = [
+    {
+      id: "undo-send.user.js",
+      label: "Batalkan Kirim",
+      description: "Menahan pesan yang dikirim dengan Enter selama 5 detik agar masih bisa dibatalkan.",
+    },
+    {
+      id: "privacy-blur.user.js",
+      label: "Blur Privasi Otomatis",
+      description: "Memburamkan daftar chat dan header secara otomatis, tanpa tombol atau pintasan.",
+    },
+    {
+      id: "focus-mode.user.js",
+      label: "Mode Fokus",
+      description: "Memburamkan nama dan pratinjau di daftar chat; baris yang disorot dan percakapan aktif tetap terbaca.",
+    },
+    {
+      id: "hide-muted-status.user.js",
+      label: "Sembunyikan Status Bisu",
+      description: "Menyembunyikan bagian Pembaruan Dibisukan di tab Status WhatsApp.",
+    },
+    {
+      id: "compact-chat-list.user.js",
+      label: "Daftar Chat Ringkas",
+      description: "Mempersempit panel daftar chat menjadi 280 piksel agar area percakapan lebih lega.",
+    },
+    {
+      id: "webrtc-shield.user.js",
+      label: "Perisai WebRTC",
+      description: "Menyamarkan alamat IP lokal dan publik pada kandidat ICE WebRTC.",
+    },
+    {
+      id: "privacy-blur-toggle.user.js",
+      label: "Tombol Blur Privasi",
+      description: "Menambah tombol dan pintasan Alt+B untuk memburamkan daftar chat serta header.",
+    },
+    {
+      id: "wa-audio-stickers.user.js",
+      label: "Stiker Audio",
+      description: "Menambah pilihan stiker audio saat membuat stiker di WhatsApp Web.",
+    },
+  ] as const;
 
   let scripts = $state<Userscript[]>([]);
   let dir = $state("");
@@ -157,15 +200,10 @@
   }
 
   async function installExample(id: string, label: string) {
+    if (scripts.some((script) => script.id === id)) return;
     await runAction(async () => {
-      const existed = scripts.some((s) => s.id === id);
       scripts = await Workspace.installExampleUserscript(id);
-      if (existed) needsReload = true;
-      showStatus(
-        existed
-          ? `Contoh userscript (${label}) diperbarui. Muat ulang tab untuk menerapkan.`
-          : `Contoh userscript (${label}) berhasil dipasang & diaktifkan.`,
-      );
+      showStatus(`${label} berhasil dipasang & diaktifkan.`);
     });
   }
 
@@ -280,83 +318,108 @@
     <div class="loading-state">
       <p>Memuat daftar userscript…</p>
     </div>
-  {:else if scripts.length === 0}
-    <section class="settings-section">
+  {:else}
+    {#if scripts.length === 0}
+      <section class="settings-section">
+        <div class="settings-section-head">
+          <div>
+            <h3 class="settings-section-title">Belum Ada Userscript</h3>
+            <p class="settings-section-desc">
+              Tambahkan skrip kustom untuk <code>https://web.whatsapp.com/*</code> lewat impor berkas atau editor, atau pilih dari katalog di bawah.
+            </p>
+          </div>
+        </div>
+      </section>
+    {:else}
+      <div class="userscripts-list">
+        {#each scripts as script (script.id)}
+          <div class="userscript-row">
+            <Switch.Root
+              class="bits-switch"
+              checked={script.enabled}
+              disabled={busy}
+              aria-label={`Aktifkan ${script.name}`}
+              onCheckedChange={(checked) => void toggleScript(script, checked)}
+            >
+              <Switch.Thumb class="bits-switch-thumb" />
+            </Switch.Root>
+
+            <div class="userscript-info">
+              <div class="userscript-title-row">
+                <span class="userscript-name">{script.name}</span>
+                {#if script.version}
+                  <span class="userscript-badge">v{script.version}</span>
+                {/if}
+                {#if !script.matchesApp}
+                  <span class="userscript-badge userscript-badge-warn" title="Pola @match tidak mencakup web.whatsapp.com">Tidak cocok</span>
+                {/if}
+              </div>
+              {#if script.description}
+                <p class="userscript-desc">{script.description}</p>
+              {/if}
+              <div class="userscript-meta">
+                <code>{script.id}</code>
+                {#if script.author}
+                  <span>· oleh {script.author}</span>
+                {/if}
+              </div>
+            </div>
+
+            <div class="userscript-controls">
+              <button class="btn btn-secondary btn-icon-only" type="button" onclick={() => startEdit(script)} disabled={busy} title="Edit skrip" aria-label={`Edit ${script.name}`}>
+                <Pencil size={14} strokeWidth={1.9} />
+              </button>
+              <button class="btn btn-secondary btn-icon-only userscript-delete-btn" type="button" onclick={() => void removeScript(script)} disabled={busy} title="Hapus skrip" aria-label={`Hapus ${script.name}`}>
+                <Trash size={14} strokeWidth={1.9} />
+              </button>
+            </div>
+          </div>
+        {/each}
+      </div>
+    {/if}
+
+    <section class="settings-section" aria-labelledby="userscript-catalogue-title">
       <div class="settings-section-head">
         <div>
-          <h3 class="settings-section-title">Belum Ada Userscript</h3>
+          <h3 id="userscript-catalogue-title" class="settings-section-title">Katalog Userscript</h3>
           <p class="settings-section-desc">
-            Tambahkan skrip kustom untuk <code>https://web.whatsapp.com/*</code> lewat impor berkas, editor, atau pasang contoh bawaan.
+            Skrip siap pakai untuk WhatsApp Web. Skrip yang sudah terpasang tidak ditimpa; edit atau hapus lewat daftar di atas.
           </p>
         </div>
       </div>
-      <div class="settings-inline-actions">
-        <button class="btn btn-primary btn-xs" type="button" onclick={() => void installExample("wa-audio-stickers.user.js", "Stiker Audio")} disabled={busy}>
-          Pasang Contoh: Stiker Audio
-        </button>
-        <button class="btn btn-secondary btn-xs" type="button" onclick={() => void installExample("privacy-blur-toggle.user.js", "Privacy Blur")} disabled={busy}>
-          Pasang Contoh: Privacy Blur
-        </button>
+      <div class="userscript-catalogue">
+        {#each CATALOGUE as item (item.id)}
+          {@const installed = scripts.some((script) => script.id === item.id)}
+          <div class="userscript-catalogue-card" class:installed>
+            <div class="userscript-catalogue-body">
+              <div class="userscript-catalogue-title">
+                <span>{item.label}</span>
+                {#if installed}
+                  <span class="userscript-catalogue-badge">Terpasang</span>
+                {/if}
+              </div>
+              <p class="userscript-catalogue-desc">{item.description}</p>
+              <code class="userscript-catalogue-file" title={item.id}>{item.id}</code>
+            </div>
+            <button
+              class="btn btn-secondary btn-xs"
+              type="button"
+              onclick={() => void installExample(item.id, item.label)}
+              disabled={busy || installed}
+              aria-label={installed ? `${item.label} sudah terpasang` : `Pasang ${item.label}`}
+            >
+              {#if installed}
+                <Check size={12} strokeWidth={2.3} />
+                <span>Terpasang</span>
+              {:else}
+                <Plus size={12} strokeWidth={2.3} />
+                <span>Pasang</span>
+              {/if}
+            </button>
+          </div>
+        {/each}
       </div>
     </section>
-  {:else}
-    <div class="userscripts-list">
-      {#each scripts as script (script.id)}
-        <div class="userscript-row">
-          <Switch.Root
-            class="bits-switch"
-            checked={script.enabled}
-            disabled={busy}
-            aria-label={`Aktifkan ${script.name}`}
-            onCheckedChange={(checked) => void toggleScript(script, checked)}
-          >
-            <Switch.Thumb class="bits-switch-thumb" />
-          </Switch.Root>
-
-          <div class="userscript-info">
-            <div class="userscript-title-row">
-              <span class="userscript-name">{script.name}</span>
-              {#if script.version}
-                <span class="userscript-badge">v{script.version}</span>
-              {/if}
-              {#if !script.matchesApp}
-                <span class="userscript-badge userscript-badge-warn" title="Pola @match tidak mencakup web.whatsapp.com">Tidak cocok</span>
-              {/if}
-            </div>
-            {#if script.description}
-              <p class="userscript-desc">{script.description}</p>
-            {/if}
-            <div class="userscript-meta">
-              <code>{script.id}</code>
-              {#if script.author}
-                <span>· oleh {script.author}</span>
-              {/if}
-            </div>
-          </div>
-
-          <div class="userscript-controls">
-            <button class="btn btn-secondary btn-icon-only" type="button" onclick={() => startEdit(script)} disabled={busy} title="Edit skrip" aria-label={`Edit ${script.name}`}>
-              <Pencil size={14} strokeWidth={1.9} />
-            </button>
-            <button class="btn btn-secondary btn-icon-only userscript-delete-btn" type="button" onclick={() => void removeScript(script)} disabled={busy} title="Hapus skrip" aria-label={`Hapus ${script.name}`}>
-              <Trash size={14} strokeWidth={1.9} />
-            </button>
-          </div>
-        </div>
-      {/each}
-    </div>
-
-    <div class="userscripts-example-bar">
-      <span>Contoh bawaan:</span>
-      <div class="userscripts-actions-right">
-        <button class="btn btn-secondary btn-xs" type="button" onclick={() => void installExample("wa-audio-stickers.user.js", "Stiker Audio")} disabled={busy}>
-          {scripts.some((s) => s.id === "wa-audio-stickers.user.js") ? "Perbarui Stiker Audio" : "Stiker Audio"}
-        </button>
-        <button class="btn btn-secondary btn-xs" type="button" onclick={() => void installExample("privacy-blur-toggle.user.js", "Privacy Blur")} disabled={busy}>
-          {scripts.some((s) => s.id === "privacy-blur-toggle.user.js") ? "Perbarui Privacy Blur" : "Privacy Blur"}
-        </button>
-      </div>
-    </div>
   {/if}
 
   {#if needsReload && hasActiveProfile}
@@ -382,3 +445,73 @@
     </div>
   {/if}
 </div>
+
+<style>
+  .userscript-catalogue {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+    gap: 8px;
+  }
+
+  .userscript-catalogue-card {
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    gap: 10px;
+    min-width: 0;
+    padding: 10px;
+    border: 1px solid var(--line);
+    border-radius: var(--r-sm);
+    background: var(--panel-2);
+  }
+
+  .userscript-catalogue-card.installed {
+    opacity: 0.78;
+  }
+
+  .userscript-catalogue-body {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    min-width: 0;
+  }
+
+  .userscript-catalogue-title {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+    color: var(--fg);
+    font-size: 12.5px;
+    font-weight: 600;
+  }
+
+  .userscript-catalogue-badge {
+    padding: 1px 6px;
+    border: 1px solid var(--accent);
+    border-radius: 999px;
+    background: var(--accent-light);
+    color: var(--accent);
+    font-size: 10px;
+    font-weight: 600;
+  }
+
+  .userscript-catalogue-desc {
+    margin: 0;
+    color: var(--fg-muted);
+    font-size: 11.5px;
+    line-height: 1.4;
+  }
+
+  .userscript-catalogue-file {
+    overflow: hidden;
+    color: var(--fg-subtle);
+    font-size: 10.5px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .userscript-catalogue-card button {
+    align-self: flex-start;
+  }
+</style>

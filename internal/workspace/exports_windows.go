@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 
 	"whatsappgui-new/internal/profile"
@@ -26,36 +25,17 @@ type ExportHit struct {
 	Line string `json:"line"`
 }
 
-func (w *Workspace) setWaitingProfile(id string, names []string) {
-	if len(names) > 100 {
-		names = names[:100]
-	}
-	w.mu.Lock()
-	if slices.Equal(w.waiting[id], names) {
-		w.mu.Unlock()
-		return
-	}
-	if len(names) == 0 {
-		delete(w.waiting, id)
-	} else {
-		w.waiting[id] = append([]string(nil), names...)
-	}
-	state := w.snapshot()
-	w.mu.Unlock()
-	_ = WorkspaceChanged.Emit(w.window, state)
-}
-
 func (w *Workspace) exportAction(action string) error {
 	w.mu.Lock()
 	id := w.data.ActiveID
+	w.mu.Unlock()
 	if id == "" {
-		w.mu.Unlock()
 		return errNoActiveTab
 	}
 	if err := w.start(id); err != nil {
-		w.mu.Unlock()
 		return err
 	}
+	w.mu.Lock()
 	p := w.processes[id]
 	w.mu.Unlock()
 	if p == nil {

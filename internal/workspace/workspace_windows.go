@@ -50,20 +50,20 @@ type State struct {
 // FeatureSettings are optional behaviours the workspace applies to every
 // profile. They live in features.json beside tabs.json.
 type FeatureSettings struct {
-	UndoSend          bool   `json:"undoSend"`
 	SortDownloads     bool   `json:"sortDownloads"`
-	PrivacyBlur       bool   `json:"privacyBlur"`
-	FocusMode         bool   `json:"focusMode"`
-	HideMutedStatus   bool   `json:"hideMutedStatus"`
-	WebRTCShield      bool   `json:"webRTCShield"`
 	AutoCleanupCache  bool   `json:"autoCleanupCache"`
 	DisableGpu        bool   `json:"disableGpu"`
 	ProcessPerSite    bool   `json:"processPerSite"`
 	ShowShortcut      string `json:"showShortcut"`
 	Proxy             string `json:"proxy"`
 	SortChatDownloads bool   `json:"sortChatDownloads"`
-	CompactChatList   bool   `json:"compactChatList"`
 	UnloadIdle        bool   `json:"unloadIdle"`
+	StartInTray       bool   `json:"startInTray"`
+}
+
+var legacyFeatureToggleKeys = []string{
+	"undoSend", "privacyBlur", "focusMode",
+	"hideMutedStatus", "compactChatList", "webRTCShield",
 }
 
 type Bounds struct {
@@ -78,6 +78,7 @@ var WorkspaceChanged = mygo.NewEvent[State]("workspaceChanged")
 var WorkerError = mygo.NewEvent[string]("workerError")
 
 type profileProcess struct {
+	attachMu        sync.Mutex // serializes native attachment outside Workspace.mu
 	cmd             *exec.Cmd
 	input           io.WriteCloser
 	hwnd            uintptr
@@ -87,6 +88,8 @@ type profileProcess struct {
 	readyHWND       uintptr // published by closing ready; hwnd is set only after attaching
 	deadline        time.Time
 	foregroundUntil time.Time // guarded by Workspace.mu, like hwnd
+	docStartLoaded  string    // document-start userscript key baked into the worker's preload
+	docStartLatest  string    // updated by broadcastUserscripts, guarded by Workspace.mu
 	stopping        atomic.Bool
 	job             *win32.ProcessJob
 	// One writer at a time: the encoder is not safe for concurrent use, and
@@ -179,11 +182,15 @@ func (w *Workspace) watchIdleProfiles() {
 		}
 		w.mu.Lock()
 		victims := idleVictims(time.Now(), w.data.ActiveID, w.lastUsed, w.processes, 15*time.Minute)
+		var stopped []*profileProcess
 		for _, id := range victims {
-			w.stop(id)
+			stopped = append(stopped, w.detachProfileLocked(id))
 			delete(w.lastUsed, id)
 		}
 		w.mu.Unlock()
+		for _, p := range stopped {
+			w.stopProcess(p)
+		}
 	}
 }
 
@@ -245,9 +252,29 @@ func openWorkspace() (*Workspace, error) {
 		_ = os.WriteFile(w.crashMarker, []byte("1"), 0o600)
 	}
 	if data, err := os.ReadFile(w.featuresFile); err == nil {
-		if err := json.Unmarshal(data, &w.features); err != nil {
+		var raw map[string]json.RawMessage
+		err := json.Unmarshal(data, &raw)
+		if err == nil {
+			err = json.Unmarshal(data, &w.features)
+		}
+		if err != nil {
 			log.Printf("features.json tidak valid: %v", err)
 			w.features = FeatureSettings{}
+		} else if hasLegacyFeatureToggles(raw) {
+			if err := w.userscripts.migrateFeatures(data); err != nil {
+				log.Printf("migrasi fitur userscript lama: %v", err)
+			} else {
+				for _, key := range legacyFeatureToggleKeys {
+					delete(raw, key)
+				}
+				migrated, err := json.MarshalIndent(raw, "", "  ")
+				if err == nil {
+					err = writeFileAtomic(w.featuresFile, migrated)
+				}
+				if err != nil {
+					log.Printf("menyimpan features.json setelah migrasi: %v", err)
+				}
+			}
 		}
 	}
 	if err := w.loadDND(); err != nil {
@@ -397,18 +424,31 @@ func (w *Workspace) index(id string) int {
 
 func (w *Workspace) State() (State, error) {
 	w.mu.Lock()
-	defer w.mu.Unlock()
-	state := w.snapshot()
-	var err error
-	if state.ActiveID != "" {
-		err = w.start(state.ActiveID)
-		w.place()
-	}
-	if len(state.Tabs) > 1 && w.selectionWake == nil {
+	id := w.data.ActiveID
+	var initial *State
+	if len(w.data.Tabs) > 1 && w.selectionWake == nil {
 		w.selectionWake = make(chan struct{}, 1)
-		go w.startBackgroundProfiles(state)
+		snapshot := w.snapshot()
+		initial = &snapshot
 	}
-	return state, err
+	w.mu.Unlock()
+	var startErr error
+	if id != "" {
+		startErr = w.start(id)
+	}
+	w.mu.Lock()
+	state := w.snapshot()
+	w.mu.Unlock()
+	w.place()
+	if initial != nil {
+		go w.startBackgroundProfiles(*initial)
+	}
+	if startErr != nil && w.window != nil && !w.closing.Load() {
+		// Report the boot failure without hiding the saved tabs: a rejected
+		// State() would make the shell look as if every profile disappeared.
+		WorkerError.Emit(w.window, fmt.Sprintf("Profil aktif gagal dibuka: %v", startErr))
+	}
+	return state, nil
 }
 
 // setSelection updates the selected tab and wakes background startup, if any.
@@ -477,13 +517,16 @@ func (w *Workspace) startBackgroundProfiles(initial State) {
 		if wait {
 			hwnd, readyErr := p.waitReady()
 			w.mu.Lock()
-			if w.processes[tab.ID] == p && !w.closing.Load() {
+			current := w.processes[tab.ID] == p && !w.closing.Load()
+			w.mu.Unlock()
+			if current {
 				err = w.finishProfile(tab.ID, p, hwnd, readyErr)
-				if err == nil && w.data.ActiveID == tab.ID {
+				if err == nil {
 					w.place()
 				}
+			} else {
+				continue
 			}
-			w.mu.Unlock()
 		}
 		if err != nil && w.window != nil && !w.closing.Load() {
 			WorkerError.Emit(w.window, fmt.Sprintf("Profil %q gagal dimulai: %v", tab.Name, err))
@@ -514,18 +557,46 @@ func (w *Workspace) OpenExternalURL(rawURL string) error {
 	return mygo.Shell.OpenExternal(profile.StripTrackingParams(parsed.String()))
 }
 
-// featureCommand builds the profile command that carries the feature toggles.
+func hasLegacyFeatureToggles(raw map[string]json.RawMessage) bool {
+	for _, key := range legacyFeatureToggleKeys {
+		if _, ok := raw[key]; ok {
+			return true
+		}
+	}
+	return false
+}
+
+// documentStartKey identifies the enabled document-start script set baked into
+// a worker's preload. Other lifecycle stages reload from the pushed list.
+func documentStartKey(payloads []profile.UserscriptPayload) string {
+	var key strings.Builder
+	for _, script := range payloads {
+		if profile.NormalizeRunAt(script.RunAt) != profile.RunAtDocumentStart {
+			continue
+		}
+		hash := script.Hash
+		if hash == "" {
+			hash = profile.HashUserscript(script.Code)
+		}
+		key.WriteString(script.ID)
+		key.WriteByte(':')
+		key.WriteString(hash)
+		key.WriteByte('\n')
+	}
+	return key.String()
+}
+
+func (p *profileProcess) documentStartReloadNeeded() bool {
+	return p.docStartLoaded != p.docStartLatest
+}
+
+// featureCommand builds the profile command that carries the native download
+// sorting toggles.
 func featureCommand(f FeatureSettings) profile.Command {
 	return profile.Command{
-		Action:          "features",
-		UndoSend:        f.UndoSend,
-		SortDownloads:   f.SortDownloads,
-		SortChats:       f.SortChatDownloads,
-		PrivacyBlur:     f.PrivacyBlur,
-		FocusMode:       f.FocusMode,
-		HideMutedStatus: f.HideMutedStatus,
-		CompactChatList: f.CompactChatList,
-		WebRTCShield:    f.WebRTCShield,
+		Action:        "features",
+		SortDownloads: f.SortDownloads,
+		SortChats:     f.SortChatDownloads,
 	}
 }
 
@@ -563,7 +634,6 @@ func (w *Workspace) SetFeatures(next FeatureSettings) error {
 	w.mu.Lock()
 	if w.safeMode {
 		cmd = featureCommand(FeatureSettings{})
-		cmd.SafeMode = true
 	}
 	procs := make([]*profileProcess, 0, len(w.processes))
 	for _, p := range w.processes {
@@ -673,27 +743,50 @@ func (w *Workspace) Create(name string) (State, error) {
 		return State{}, err
 	}
 	w.mu.Lock()
-	defer w.mu.Unlock()
 	if w.closing.Load() {
+		w.mu.Unlock()
 		return State{}, errors.New("aplikasi sedang ditutup")
 	}
 	tab := newTab(name)
+	w.sounds[tab.ID] = newNotificationSoundStore(w.profileDir(tab.ID))
+	w.mu.Unlock()
+	if err := w.start(tab.ID); err != nil {
+		w.mu.Lock()
+		delete(w.sounds, tab.ID)
+		w.mu.Unlock()
+		return State{}, err
+	}
+	w.mu.Lock()
+	if w.closing.Load() {
+		p := w.detachProfileLocked(tab.ID)
+		delete(w.sounds, tab.ID)
+		w.mu.Unlock()
+		if p != nil {
+			w.stopProcess(p)
+		}
+		return State{}, errors.New("aplikasi sedang ditutup")
+	}
 	state := w.snapshot()
 	state.Tabs = append(state.Tabs, tab)
 	state.ActiveID = tab.ID
-	w.sounds[tab.ID] = newNotificationSoundStore(w.profileDir(tab.ID))
-	if err := w.start(tab.ID); err != nil {
+	err = w.save(state)
+	var orphan *profileProcess
+	if err != nil {
+		orphan = w.detachProfileLocked(tab.ID)
 		delete(w.sounds, tab.ID)
+	} else {
+		w.setSelection(state)
+	}
+	result := w.snapshot()
+	w.mu.Unlock()
+	if orphan != nil {
+		w.stopProcess(orphan)
+	}
+	if err != nil {
 		return State{}, err
 	}
-	if err := w.save(state); err != nil {
-		w.stop(tab.ID)
-		delete(w.sounds, tab.ID)
-		return State{}, err
-	}
-	w.setSelection(state)
 	w.place()
-	return w.snapshot(), nil
+	return result, nil
 }
 
 func (w *Workspace) Rename(id, name string) (State, error) {
@@ -739,12 +832,18 @@ func (w *Workspace) SetIcon(id, icon string) (State, error) {
 
 func (w *Workspace) Activate(id string) (State, error) {
 	w.mu.Lock()
-	defer w.mu.Unlock()
 	if w.index(id) < 0 {
+		w.mu.Unlock()
 		return State{}, errors.New("tab tidak ditemukan")
 	}
+	w.mu.Unlock()
 	if err := w.start(id); err != nil {
 		return State{}, err
+	}
+	w.mu.Lock()
+	if w.index(id) < 0 {
+		w.mu.Unlock()
+		return State{}, errors.New("tab tidak ditemukan")
 	}
 	if w.lastUsed != nil {
 		w.lastUsed[id] = time.Now()
@@ -752,18 +851,21 @@ func (w *Workspace) Activate(id string) (State, error) {
 	state := w.snapshot()
 	state.ActiveID = id
 	if err := w.save(state); err != nil {
+		w.mu.Unlock()
 		return State{}, err
 	}
 	w.setSelection(state)
+	result := w.snapshot()
+	w.mu.Unlock()
 	w.place()
-	return w.snapshot(), nil
+	return result, nil
 }
 
 func (w *Workspace) Remove(id string) (State, error) {
 	w.mu.Lock()
-	defer w.mu.Unlock()
 	i := w.index(id)
 	if i < 0 {
+		w.mu.Unlock()
 		return State{}, errors.New("tab tidak ditemukan")
 	}
 	state := w.snapshot()
@@ -782,29 +884,49 @@ func (w *Workspace) Remove(id string) (State, error) {
 	w.deletedIDs = append(slices.Clone(previous), id)
 	if err := w.save(state); err != nil {
 		w.deletedIDs = previous
+		w.mu.Unlock()
 		return State{}, err
 	}
 	w.setSelection(state)
-	w.addUnread(-removed)
-	w.stop(id)
+	stopped := w.detachProfileLocked(id)
 	delete(w.sounds, id)
+	var closing []*mygo.Notification
 	w.notifications.Range(func(key, value any) bool {
 		if strings.HasPrefix(key.(string), id+"/") {
-			value.(*mygo.Notification).Close()
+			closing = append(closing, value.(*mygo.Notification))
 			w.notifications.Delete(key)
 		}
 		return true
 	})
+	replacement := ""
 	if wasActive && state.ActiveID != "" && w.window != nil {
-		if err := w.start(state.ActiveID); err != nil {
+		replacement = state.ActiveID
+	}
+	w.mu.Unlock()
+	// Tray refresh and notification closes block on the UI thread; never call
+	// them while holding w.mu.
+	if removed > 0 {
+		w.addUnread(-removed)
+	}
+	for _, n := range closing {
+		n.Close()
+	}
+	if stopped != nil {
+		w.stopProcess(stopped)
+	}
+	if replacement != "" {
+		if err := w.start(replacement); err != nil && w.window != nil {
 			WorkerError.Emit(w.window, fmt.Sprintf("Tab dihapus; profil pengganti gagal dimulai: %v", err))
 		}
 	}
-	w.place()
 	if err := w.cleanupDeleted(); err != nil && w.window != nil {
 		WorkerError.Emit(w.window, "Tab dihapus; pembersihan data tertunda dan akan dicoba saat aplikasi dibuka: "+err.Error())
 	}
-	return w.snapshot(), nil
+	w.mu.Lock()
+	state = w.snapshot()
+	w.mu.Unlock()
+	w.place()
+	return state, nil
 }
 
 func (w *Workspace) Resize(bounds Bounds) error {
@@ -817,40 +939,62 @@ func (w *Workspace) Resize(bounds Bounds) error {
 		return errors.New("skala viewport tidak valid")
 	}
 	w.mu.Lock()
-	defer w.mu.Unlock()
 	w.bounds = bounds
+	w.mu.Unlock()
 	w.place()
 	return nil
 }
 
 func (w *Workspace) Reload() error {
 	w.mu.Lock()
-	defer w.mu.Unlock()
-	if w.data.ActiveID == "" {
+	id := w.data.ActiveID
+	w.mu.Unlock()
+	if id == "" {
 		return errors.New("tidak ada tab aktif")
 	}
-	if err := w.start(w.data.ActiveID); err != nil {
+	if err := w.start(id); err != nil {
 		return err
 	}
+	w.mu.Lock()
+	p := w.processes[id]
+	needsRestart := p != nil && p.documentStartReloadNeeded()
+	w.mu.Unlock()
+	if p == nil {
+		return errors.New("profil aktif belum berjalan")
+	}
+	if needsRestart {
+		w.stop(id)
+		if err := w.start(id); err != nil {
+			return err
+		}
+		w.place()
+		return nil
+	}
 	w.place()
-	return w.send(w.processes[w.data.ActiveID], "reload")
+	return w.send(p, "reload")
 }
 
 // ClearCache clears the downloaded web content of the active profile only.
 // Cookies, local storage and IndexedDB are kept, so the tab reopens signed in.
 func (w *Workspace) ClearCache() error {
 	w.mu.Lock()
-	defer w.mu.Unlock()
 	if w.closing.Load() {
+		w.mu.Unlock()
 		return errors.New("aplikasi sedang ditutup")
 	}
 	id := w.data.ActiveID
 	if id == "" {
+		w.mu.Unlock()
 		return errors.New("tidak ada tab aktif")
 	}
+	dir := w.profileDir(id)
+	stopped := w.detachProfileLocked(id)
+	w.mu.Unlock()
 	// WebView2 maps its cache files, so they are cleared with the worker down.
-	w.stop(id)
-	err := clearProfileCache(w.profileDir(id), profileName(id))
+	if stopped != nil {
+		w.stopProcess(stopped)
+	}
+	err := clearProfileCache(dir, profileName(id))
 	if startErr := w.start(id); startErr != nil {
 		return errors.Join(err, startErr)
 	}
@@ -862,14 +1006,21 @@ func (w *Workspace) ClearCache() error {
 // made for release.
 func (w *Workspace) OpenDevTools() error {
 	w.mu.Lock()
-	defer w.mu.Unlock()
-	if w.data.ActiveID == "" {
+	id := w.data.ActiveID
+	w.mu.Unlock()
+	if id == "" {
 		return errors.New("tidak ada tab aktif")
 	}
-	if err := w.start(w.data.ActiveID); err != nil {
+	if err := w.start(id); err != nil {
 		return err
 	}
-	return w.send(w.processes[w.data.ActiveID], "devtools")
+	w.mu.Lock()
+	p := w.processes[id]
+	w.mu.Unlock()
+	if p == nil {
+		return errors.New("profil aktif belum berjalan")
+	}
+	return w.send(p, "devtools")
 }
 
 // MediaSettings is the microphone and camera choice of the active profile,
@@ -951,18 +1102,21 @@ func (w *Workspace) Snapshot() (string, error) {
 // activeProcess returns the worker of the active tab, starting it if needed.
 func (w *Workspace) activeProcess() (*profileProcess, error) {
 	w.mu.Lock()
-	defer w.mu.Unlock()
 	if w.closing.Load() {
+		w.mu.Unlock()
 		return nil, errors.New("aplikasi sedang ditutup")
 	}
 	id := w.data.ActiveID
+	w.mu.Unlock()
 	if id == "" {
 		return nil, errors.New("tidak ada tab aktif")
 	}
 	if err := w.start(id); err != nil {
 		return nil, err
 	}
+	w.mu.Lock()
 	p := w.processes[id]
+	w.mu.Unlock()
 	if p == nil {
 		return nil, errors.New("profil aktif tidak berjalan")
 	}
@@ -997,10 +1151,18 @@ func (w *Workspace) request(p *profileProcess, cmd profile.Command) (profile.Mes
 
 func profileName(id string) string { return mygo.App.Name() + "-profile-" + id }
 
+// start reserves under w.mu, but never holds it while waiting for the worker.
 func (w *Workspace) start(id string) error {
+	w.mu.Lock()
 	p, err := w.beginProfile(id)
-	if err != nil || p.hwnd != 0 {
+	attached := err == nil && p.hwnd != 0
+	w.mu.Unlock()
+	if err != nil {
 		return err
+	}
+	if attached {
+		w.place()
+		return nil
 	}
 	hwnd, err := p.waitReady()
 	return w.finishProfile(id, p, hwnd, err)
@@ -1014,10 +1176,13 @@ func (w *Workspace) beginProfile(id string) (*profileProcess, error) {
 	if p := w.processes[id]; p != nil {
 		select {
 		case <-p.done:
-			w.stop(id)
 		default:
 			return p, nil
 		}
+		p.stopping.Store(true)
+		delete(w.processes, id)
+		// p.done is already closed here, so this drains the job without waiting.
+		w.stopProcess(p)
 	}
 	exe, err := os.Executable()
 	if err != nil {
@@ -1083,6 +1248,8 @@ func (w *Workspace) beginProfile(id string) (*profileProcess, error) {
 		theme = profile.ThemeSystem
 		payloads = nil
 	}
+	p.docStartLoaded = documentStartKey(payloads)
+	p.docStartLatest = p.docStartLoaded
 	startCommand := featureCommand(features)
 	startCommand.Action = "start"
 	startCommand.Theme = theme
@@ -1100,7 +1267,15 @@ func (w *Workspace) beginProfile(id string) (*profileProcess, error) {
 	if w.lastUsed != nil {
 		w.lastUsed[id] = time.Now()
 	}
+	updates := make(chan profileStatus, 1)
 	go func() {
+		for status := range updates {
+			w.applyProfileStatus(id, p, status)
+		}
+	}()
+	go func() {
+		defer close(updates)
+		var status profileStatus
 		scanner := bufio.NewScanner(out)
 		// Dialog backdrops and photo notifications exceed the default 64 KiB
 		// token limit the profile side already allows.
@@ -1134,9 +1309,11 @@ func (w *Workspace) beginProfile(id string) (*profileProcess, error) {
 				default:
 					close(p.chatReady)
 				}
-				w.setUnread(id, msg.Count)
+				status.unread = msg.Count
+				status.publish(updates)
 			case "waiting":
-				w.setWaitingProfile(id, msg.Waiting)
+				status.waiting = msg.Waiting[:min(100, len(msg.Waiting))]
+				status.publish(updates)
 			case "error":
 				WorkerError.Emit(w.window, msg.Body)
 			case "external":
@@ -1158,7 +1335,7 @@ func (w *Workspace) beginProfile(id string) (*profileProcess, error) {
 				}
 			case "download_ask":
 				if msg.Prompt != nil {
-					w.queueDownloadPrompt(id, *msg.Prompt)
+					go w.queueDownloadPrompt(id, p, *msg.Prompt)
 				}
 			case "downloads":
 				if msg.ID != "" {
@@ -1188,12 +1365,15 @@ func (w *Workspace) beginProfile(id string) (*profileProcess, error) {
 		// A token over MaxLineBytes ends the loop without a message about it,
 		// and the tab would look as if it simply stopped.
 		scanErr := scanner.Err()
+		if scanErr != nil {
+			// Can't drain further output. The worker could be blocked writing it.
+			_ = cmd.Process.Kill()
+		}
 		cmd.Wait()
-		close(p.done)
 		w.clearDownloadPrompts(id)
+		close(p.done)
 		if !w.closing.Load() && !p.stopping.Load() {
-			// No page means no count: a stale number would outlive its tab.
-			w.setUnread(id, 0)
+			profileStatus{}.publish(updates)
 			if scanErr != nil {
 				WorkerError.Emit(w.window, "Kanal profil terputus: "+scanErr.Error()+". Pilih tab atau Muat ulang untuk membukanya kembali.")
 			} else {
@@ -1217,30 +1397,51 @@ func (p *profileProcess) waitReady() (uintptr, error) {
 	}
 }
 
-// finishProfile attaches the worker once. The caller holds w.mu and still
-// owns this entry; a foreground action may have attached it first.
-func (w *Workspace) finishProfile(id string, p *profileProcess, hwnd uintptr, err error) error {
-	if p.hwnd != 0 {
+// finishProfile attaches the worker once without holding w.mu across the
+// main-thread call. A worker detached while waiting for the window is ignored.
+func (w *Workspace) finishProfile(id string, p *profileProcess, hwnd uintptr, readyErr error) error {
+	p.attachMu.Lock()
+	defer p.attachMu.Unlock()
+
+	w.mu.Lock()
+	if w.processes[id] != p || w.closing.Load() || p.hwnd != 0 {
+		w.mu.Unlock()
 		return nil
 	}
+	win := w.window
+	w.mu.Unlock()
+
+	err := readyErr
 	if err == nil {
-		mygo.RunOnMain(func() { err = win32.Attach(hwnd, w.window.NativeHandle()) })
+		if win == nil {
+			err = errors.New("jendela workspace belum siap")
+		} else {
+			mygo.RunOnMain(func() { err = win32.Attach(hwnd, win.NativeHandle()) })
+		}
 	}
 	if err == nil {
+		w.mu.Lock()
+		if w.processes[id] != p || w.closing.Load() {
+			w.mu.Unlock()
+			return nil
+		}
 		p.hwnd = hwnd
 		p.foregroundUntil = time.Now().Add(15 * time.Second)
 		if w.lastUsed != nil {
 			w.lastUsed[id] = time.Now()
 		}
 		w.clearCrashMarker()
+		w.mu.Unlock()
+		w.place()
 		return nil
 	}
-	p.stopping.Store(true)
-	delete(w.processes, id)
-	p.input.Close()
-	p.cmd.Process.Kill()
-	p.job.Close()
-	<-p.done
+	w.mu.Lock()
+	if w.processes[id] == p {
+		p.stopping.Store(true)
+		delete(w.processes, id)
+	}
+	w.mu.Unlock()
+	go w.stopProcess(p)
 	return err
 }
 
@@ -1253,44 +1454,77 @@ func (w *Workspace) sendCommand(p *profileProcess, cmd profile.Command) error {
 	defer p.writeMu.Unlock()
 	return json.NewEncoder(p.input).Encode(cmd)
 }
-func (w *Workspace) stop(id string) {
+
+// detachProfileLocked removes a worker from w.processes. The caller holds w.mu
+// and stops it after unlocking.
+func (w *Workspace) detachProfileLocked(id string) *profileProcess {
 	p := w.processes[id]
 	if p == nil {
-		return
+		return nil
 	}
 	p.stopping.Store(true)
 	delete(w.processes, id)
-	w.stopProcess(p)
+	return p
+}
+
+func (w *Workspace) stop(id string) {
+	w.mu.Lock()
+	p := w.detachProfileLocked(id)
+	w.mu.Unlock()
+	if p != nil {
+		w.stopProcess(p)
+	}
 }
 
 func (w *Workspace) stopProcess(p *profileProcess) {
 	// EOF asks the worker to quit without waiting for another pipe write.
-	p.input.Close()
+	if p.input != nil {
+		_ = p.input.Close()
+	}
 	select {
 	case <-p.done:
 	case <-time.After(5 * time.Second):
 		// Terminate the entire contained tree below, not only its worker.
 	}
-	if err := p.job.Close(); err != nil {
-		p.cmd.Process.Kill()
-		if w.window != nil {
-			WorkerError.Emit(w.window, err.Error())
+	if p.job != nil {
+		if err := p.job.Close(); err != nil {
+			if p.cmd != nil && p.cmd.Process != nil {
+				_ = p.cmd.Process.Kill()
+			}
+			if w.window != nil {
+				WorkerError.Emit(w.window, err.Error())
+			}
 		}
 	}
-	<-p.done
+	if p.done != nil {
+		<-p.done
+	}
 }
+
+// place snapshots the target windows under w.mu, then posts placement to the
+// main thread with no workspace lock held.
 func (w *Workspace) place() {
-	if len(w.processes) == 0 {
+	type target struct {
+		hwnd   uintptr
+		active bool
+	}
+	w.mu.Lock()
+	b := w.bounds
+	targets := make([]target, 0, len(w.processes))
+	for id, p := range w.processes {
+		if p.hwnd != 0 {
+			targets = append(targets, target{p.hwnd, id == w.data.ActiveID})
+		}
+	}
+	w.mu.Unlock()
+	if len(targets) == 0 {
 		return
 	}
+	pixel := func(n float64) int { return int(math.Round(n * b.Scale)) }
+	x, y, width, height := pixel(b.X), pixel(b.Y), pixel(b.Width), pixel(b.Height)
 	mygo.RunOnMain(func() {
-		b := w.bounds
-		pixel := func(n float64) int { return int(math.Round(n * b.Scale)) }
-		for id, p := range w.processes {
-			if p.hwnd == 0 {
-				continue
-			}
-			win32.Place(p.hwnd, pixel(b.X), pixel(b.Y), pixel(b.Width), pixel(b.Height), id == w.data.ActiveID)
+		for _, target := range targets {
+			win32.Place(target.hwnd, x, y, width, height, target.active)
 		}
 	})
 }

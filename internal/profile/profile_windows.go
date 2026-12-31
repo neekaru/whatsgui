@@ -55,34 +55,10 @@ type worker struct {
 	retryMu          sync.Mutex
 	retryTimer       *time.Timer
 	retryCount       int
-	featuresMu       sync.Mutex
-	features         pageFeatures
+	safeMode         bool
 	activeChat       atomic.Value
 	waitingMu        sync.Mutex
 	waiting          map[string]bool
-}
-
-// pageFeatures are the optional behaviours pushed into the page preload.
-type pageFeatures struct {
-	UndoSend        bool `json:"undoSend"`
-	PrivacyBlur     bool `json:"privacyBlur"`
-	FocusMode       bool `json:"focusMode"`
-	HideMutedStatus bool `json:"hideMutedStatus"`
-	CompactChatList bool `json:"compactChatList"`
-	WebRTCShield    bool `json:"webRTCShield"`
-	SafeMode        bool `json:"safeMode"`
-}
-
-func featuresFromCommand(cmd Command) pageFeatures {
-	return pageFeatures{
-		UndoSend:        cmd.UndoSend,
-		PrivacyBlur:     cmd.PrivacyBlur,
-		FocusMode:       cmd.FocusMode,
-		HideMutedStatus: cmd.HideMutedStatus,
-		CompactChatList: cmd.CompactChatList,
-		WebRTCShield:    cmd.WebRTCShield,
-		SafeMode:        cmd.SafeMode,
-	}
 }
 
 // reloadDelay is how long to wait before reloading a page that failed to load:
@@ -136,7 +112,11 @@ func Run(name string) error {
 	if start.Sounds != nil {
 		sounds = *start.Sounds
 	}
-	w := &worker{conn: conn, pages: map[*mygo.Page]struct{}{}, ctx: ctx, theme: start.Theme, sounds: sounds, userscripts: start.Userscripts, name: name, features: featuresFromCommand(start), waiting: map[string]bool{}}
+	w := &worker{
+		conn: conn, pages: map[*mygo.Page]struct{}{}, ctx: ctx,
+		theme: start.Theme, sounds: sounds, userscripts: start.Userscripts,
+		name: name, safeMode: start.SafeMode, waiting: map[string]bool{},
+	}
 	// Keep the process identity stable while routing all data to one root.
 	mygo.App.SetName(name)
 	root := os.Getenv(EnvProfileData)
@@ -343,10 +323,9 @@ func (w *worker) readCommands(cancel context.CancelFunc) {
 			w.themeMu.Unlock()
 			w.applyTheme()
 		case "userscripts":
-			w.userscriptsMu.Lock()
-			w.userscripts = slices.Clone(cmd.Userscripts)
-			w.userscriptsMu.Unlock()
-			go w.applyUserscripts("")
+			if w.setUserscripts(cmd.Userscripts) {
+				go w.applyUserscripts("")
+			}
 		case "sounds":
 			if cmd.Sounds != nil {
 				w.soundsMu.Lock()
@@ -355,12 +334,13 @@ func (w *worker) readCommands(cancel context.CancelFunc) {
 				go w.applySounds()
 			}
 		case "features":
-			w.featuresMu.Lock()
-			w.features = featuresFromCommand(cmd)
-			w.featuresMu.Unlock()
-			w.downloads.setSortByType(cmd.SortDownloads)
-			w.downloads.setSortByChat(cmd.SortChats)
-			go w.applyFeatures()
+			if w.safeMode {
+				w.downloads.setSortByType(false)
+				w.downloads.setSortByChat(false)
+			} else {
+				w.downloads.setSortByType(cmd.SortDownloads)
+				w.downloads.setSortByChat(cmd.SortChats)
+			}
 		case "click":
 			token, err := json.Marshal(cmd.Token)
 			if err != nil {
@@ -454,20 +434,18 @@ func (w *worker) preload() string {
 	w.soundsMu.Lock()
 	soundsJSON, _ := json.Marshal(w.sounds.ForPage())
 	w.soundsMu.Unlock()
-	w.featuresMu.Lock()
-	features := w.features
-	w.featuresMu.Unlock()
-	featuresJSON, _ := json.Marshal(features)
 	appearanceJSON, _ := json.Marshal(struct {
-		Theme       string `json:"theme"`
-		PrivacyBlur bool   `json:"privacyBlur"`
-		FocusMode   bool   `json:"focusMode"`
-	}{Theme: theme, PrivacyBlur: features.PrivacyBlur && !features.SafeMode, FocusMode: features.FocusMode && !features.SafeMode})
+		Theme string `json:"theme"`
+	}{Theme: theme})
 	var out strings.Builder
-	out.WriteString("window.__workspaceAppearance = ")
+	out.WriteString("window.__workspaceSafeMode = ")
+	if w.safeMode {
+		out.WriteString("true")
+	} else {
+		out.WriteString("false")
+	}
+	out.WriteString(";\nwindow.__workspaceAppearance = ")
 	out.Write(appearanceJSON)
-	out.WriteString(";\nwindow.__workspaceFeatures = ")
-	out.Write(featuresJSON)
 	out.WriteString(";\nwindow.__workspaceNotificationSounds = ")
 	out.Write(soundsJSON)
 	out.WriteString(";\nwindow.__workspaceGMStorage = ")
@@ -476,14 +454,22 @@ func (w *worker) preload() string {
 	out.WriteString(gmRuntimeScript)
 	out.WriteByte('\n')
 	out.WriteString(preloadScript)
-	w.userscriptsMu.Lock()
-	scripts := slices.Clone(w.userscripts)
-	w.userscriptsMu.Unlock()
-	for _, script := range scripts {
-		if NormalizeRunAt(script.RunAt) == RunAtDocumentStart {
-			out.WriteString("\n(() => {\n")
-			out.WriteString(wrapUserscript(script, false))
-			out.WriteString("\n})();\n")
+	if !w.safeMode {
+		w.userscriptsMu.Lock()
+		scripts := slices.Clone(w.userscripts)
+		w.userscriptsMu.Unlock()
+		for _, script := range scripts {
+			if NormalizeRunAt(script.RunAt) == RunAtDocumentStart {
+				// Compile from a string so a syntax error in one user script
+				// cannot break parsing of the rest of the preload.
+				src, _ := json.Marshal(wrapUserscript(script, false))
+				out.WriteString("\ntry { (new Function(")
+				out.Write(src)
+				out.WriteString("))(); } catch (e) { console.error('[Workspace Userscript]', ")
+				nameJSON, _ := json.Marshal(script.Name)
+				out.Write(nameJSON)
+				out.WriteString(", e); }\n")
+			}
 		}
 	}
 	return out.String()
@@ -500,19 +486,6 @@ func (w *worker) applySounds() {
 	soundsJSON, _ := json.Marshal(w.sounds.ForPage())
 	w.soundsMu.Unlock()
 	w.evalPages("window.__workspaceApplyNotificationSounds?.(" + string(soundsJSON) + ")")
-}
-
-// applyFeatures pushes the feature toggles to every page of the profile.
-func (w *worker) applyFeatures() {
-	w.featuresMu.Lock()
-	features := w.features
-	w.featuresMu.Unlock()
-	featuresJSON, _ := json.Marshal(features)
-	appearanceJSON, _ := json.Marshal(struct {
-		PrivacyBlur bool `json:"privacyBlur"`
-		FocusMode   bool `json:"focusMode"`
-	}{PrivacyBlur: features.PrivacyBlur && !features.SafeMode, FocusMode: features.FocusMode && !features.SafeMode})
-	w.evalPages("window.__workspaceApplyFeatures?.(" + string(featuresJSON) + ");window.__workspaceApplyAppearance?.(" + string(appearanceJSON) + ");")
 }
 
 // evalPages evaluates script in every page this worker owns, ignoring pages
@@ -619,8 +592,18 @@ func wrapUserscript(script UserscriptPayload, asyncBody bool) string {
 		"}"
 }
 
+func (w *worker) setUserscripts(scripts []UserscriptPayload) bool {
+	if w.safeMode {
+		return false
+	}
+	w.userscriptsMu.Lock()
+	w.userscripts = slices.Clone(scripts)
+	w.userscriptsMu.Unlock()
+	return true
+}
+
 func (w *worker) applyUserscripts(stage string) {
-	if w.page == nil {
+	if w.safeMode || w.page == nil {
 		return
 	}
 	if stage == "" && !w.mainReady.Load() {

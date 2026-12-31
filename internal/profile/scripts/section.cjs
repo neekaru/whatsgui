@@ -11,3 +11,8 @@ exports.load = (name) => {
   }
   throw new Error(`section ${name} not found in preload.js`);
 };
+
+exports.loadUserscript = (filename) => fs.readFileSync(
+  path.join(__dirname, '..', '..', '..', 'examples', 'userscripts', filename),
+  'utf8',
+);

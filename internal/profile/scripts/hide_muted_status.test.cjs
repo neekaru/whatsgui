@@ -2,12 +2,13 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const vm = require('node:vm');
 
-const script = require('./section.cjs').load('status_cleanup.js');
+const script = require('./section.cjs').loadUserscript('hide-muted-status.user.js');
 
 function node({ label = '', closest = null } = {}) {
   const attributes = new Map();
   const styles = new Map();
   return {
+    isConnected: true,
     textContent: label,
     parentElement: null,
     style: {
@@ -23,15 +24,13 @@ function node({ label = '', closest = null } = {}) {
   };
 }
 
-function install() {
-  const listeners = [];
+function install({ safeMode = false } = {}) {
   const section = node();
   const header = node({ label: 'Muted updates', closest: section });
-  const nodes = [header];
-  const window = {
-    __workspaceFeatures: { hideMutedStatus: true },
-    __workspaceFeatureListeners: listeners,
-  };
+  const other = node({ label: 'Recent updates', closest: section });
+  const long = node({ label: 'Muted updates ' + 'x'.repeat(40), closest: section });
+  const nodes = [header, other, long];
+  const window = { __workspaceSafeMode: safeMode };
   window.top = window;
   const document = {
     body: {},
@@ -49,16 +48,21 @@ function install() {
     setTimeout: (fn) => { fn(); return 1; },
     clearTimeout: () => {},
   });
-  return { window, section, header, nodes, listeners };
+  return { section, nodes };
 }
 
-test('muted updates section is hidden and restored with the toggle', () => {
+test('hides only the muted updates section and leaves other sections alone', () => {
   const p = install();
   assert.equal(p.section.styles.get('display'), 'none');
   assert.equal(p.section.getAttribute('data-workspace-hidden-muted'), '');
+  for (const node of p.nodes.slice(1)) {
+    assert.equal(node.styles.has('display'), false);
+    assert.equal(node.hasAttribute('data-workspace-hidden-muted'), false);
+  }
+});
 
-  p.window.__workspaceFeatures.hideMutedStatus = false;
-  for (const fn of p.listeners) fn(p.window.__workspaceFeatures);
+test('safe mode does not install the hiding behavior', () => {
+  const p = install({ safeMode: true });
   assert.equal(p.section.styles.has('display'), false);
   assert.equal(p.section.hasAttribute('data-workspace-hidden-muted'), false);
 });

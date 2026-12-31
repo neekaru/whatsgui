@@ -11,8 +11,7 @@ import (
 // Settings are the per-profile preferences applied to the profile's WhatsApp
 // pages. They live beside the profile's WebView2 data and go away with it.
 type Settings struct {
-	Theme       string `json:"theme"`
-	PrivacyBlur bool   `json:"privacyBlur"`
+	Theme string `json:"theme"`
 }
 
 // Themes of WhatsApp itself.

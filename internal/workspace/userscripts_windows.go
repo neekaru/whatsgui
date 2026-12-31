@@ -20,13 +20,34 @@ import (
 )
 
 const (
-	exampleUserscriptFilename    = "privacy-blur-toggle.user.js"
-	audioStickersExampleFilename = "wa-audio-stickers.user.js"
+	exampleUserscriptFilename      = "privacy-blur-toggle.user.js"
+	audioStickersExampleFilename   = "wa-audio-stickers.user.js"
+	undoSendExampleFilename        = "undo-send.user.js"
+	privacyBlurExampleFilename     = "privacy-blur.user.js"
+	focusModeExampleFilename       = "focus-mode.user.js"
+	hideMutedStatusExampleFilename = "hide-muted-status.user.js"
+	compactChatListExampleFilename = "compact-chat-list.user.js"
+	webrtcShieldExampleFilename    = "webrtc-shield.user.js"
 )
 
 var bundledExamples = map[string]string{
-	exampleUserscriptFilename:    exampleuserscripts.PrivacyBlurExample,
-	audioStickersExampleFilename: exampleuserscripts.AudioStickersExample,
+	exampleUserscriptFilename:      exampleuserscripts.PrivacyBlurExample,
+	audioStickersExampleFilename:   exampleuserscripts.AudioStickersExample,
+	undoSendExampleFilename:        exampleuserscripts.UndoSendExample,
+	privacyBlurExampleFilename:     exampleuserscripts.PrivacyBlurAutoExample,
+	focusModeExampleFilename:       exampleuserscripts.FocusModeExample,
+	hideMutedStatusExampleFilename: exampleuserscripts.HideMutedStatusExample,
+	compactChatListExampleFilename: exampleuserscripts.CompactChatListExample,
+	webrtcShieldExampleFilename:    exampleuserscripts.WebRTCShieldExample,
+}
+
+type legacyUserscriptFeatures struct {
+	UndoSend        bool `json:"undoSend"`
+	PrivacyBlur     bool `json:"privacyBlur"`
+	FocusMode       bool `json:"focusMode"`
+	HideMutedStatus bool `json:"hideMutedStatus"`
+	CompactChatList bool `json:"compactChatList"`
+	WebRTCShield    bool `json:"webRTCShield"`
 }
 
 // Userscript describes a stored user script and its current enabled state.
@@ -406,11 +427,10 @@ func (s *userscriptStore) remove(id string) ([]Userscript, error) {
 	if stateErr != nil {
 		return nil, stateErr
 	}
-	if _, ok := state[id]; ok {
-		delete(state, id)
-		if err := s.saveStateLocked(state); err != nil {
-			return nil, err
-		}
+	// Keep a disabled marker so feature migration cannot recreate a deleted script.
+	state[id] = false
+	if err := s.saveStateLocked(state); err != nil {
+		return nil, err
 	}
 	return s.listLocked()
 }
@@ -418,6 +438,12 @@ func (s *userscriptStore) remove(id string) ([]Userscript, error) {
 func (s *userscriptStore) installExample(filename, code string) ([]Userscript, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	target := filepath.Join(s.dir, filename)
+	if _, err := os.Stat(target); err == nil {
+		return s.listLocked()
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
 	if err := os.MkdirAll(s.dir, 0o755); err != nil {
 		return nil, err
 	}
@@ -430,7 +456,6 @@ func (s *userscriptStore) installExample(filename, code string) ([]Userscript, e
 	if err != nil {
 		return nil, err
 	}
-	target := filepath.Join(s.dir, filename)
 	if err := writeFileAtomic(target, []byte(code)); err != nil {
 		return nil, err
 	}
@@ -439,6 +464,64 @@ func (s *userscriptStore) installExample(filename, code string) ([]Userscript, e
 		return nil, err
 	}
 	return s.listLocked()
+}
+
+// migrateFeatures installs enabled bundled scripts for old built-in toggles.
+// Existing files and recorded enabled/disabled choices are never overwritten.
+func (s *userscriptStore) migrateFeatures(data []byte) error {
+	var legacy legacyUserscriptFeatures
+	if err := json.Unmarshal(data, &legacy); err != nil {
+		return fmt.Errorf("migrasi fitur userscript: features.json tidak valid: %w", err)
+	}
+	migrations := []struct {
+		filename string
+		enabled  bool
+	}{
+		{undoSendExampleFilename, legacy.UndoSend},
+		{privacyBlurExampleFilename, legacy.PrivacyBlur},
+		{focusModeExampleFilename, legacy.FocusMode},
+		{hideMutedStatusExampleFilename, legacy.HideMutedStatus},
+		{compactChatListExampleFilename, legacy.CompactChatList},
+		{webrtcShieldExampleFilename, legacy.WebRTCShield},
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	state, err := s.loadStateLocked()
+	if err != nil {
+		return err
+	}
+	changed := false
+	for _, migration := range migrations {
+		if !migration.enabled {
+			continue
+		}
+		if _, recorded := state[migration.filename]; recorded {
+			continue
+		}
+		target := filepath.Join(s.dir, migration.filename)
+		if _, err := os.Stat(target); err == nil {
+			continue
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		code, ok := bundledExamples[migration.filename]
+		if !ok {
+			return fmt.Errorf("migrasi fitur userscript: contoh %q tidak ditemukan", migration.filename)
+		}
+		if err := os.MkdirAll(s.dir, 0o755); err != nil {
+			return err
+		}
+		if err := writeFileAtomic(target, []byte(code)); err != nil {
+			return err
+		}
+		state[migration.filename] = true
+		changed = true
+	}
+	if !changed {
+		return nil
+	}
+	return s.saveStateLocked(state)
 }
 
 func (s *userscriptStore) installAudioStickerAssetsLocked() error {
@@ -451,6 +534,11 @@ func (s *userscriptStore) installAudioStickerAssetsLocked() error {
 			return err
 		}
 		target := filepath.Join(s.dir, filepath.FromSlash(path))
+		if _, statErr := os.Stat(target); statErr == nil {
+			return nil
+		} else if !errors.Is(statErr, os.ErrNotExist) {
+			return statErr
+		}
 		data, readErr := exampleuserscripts.AudioStickersAssets.ReadFile(path)
 		if readErr != nil {
 			return readErr
@@ -528,13 +616,18 @@ func (w *Workspace) broadcastUserscripts(list []Userscript) error {
 	if w.window != nil && !w.window.IsDestroyed() {
 		_ = UserscriptsChanged.Emit(w.window, list)
 	}
+	if w.safeMode {
+		return nil
+	}
 	payloads, err := w.activeUserscriptPayloads()
 	if err != nil {
 		return err
 	}
+	key := documentStartKey(payloads)
 	w.mu.Lock()
 	procs := make([]*profileProcess, 0, len(w.processes))
 	for _, p := range w.processes {
+		p.docStartLatest = key
 		procs = append(procs, p)
 	}
 	w.mu.Unlock()

@@ -85,8 +85,9 @@ func TestDownloadPromptAndPreview(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	w := &Workspace{data: State{Tabs: []Tab{{ID: "a", Name: "Kerja"}}, ActiveID: "a"}}
-	w.queueDownloadPrompt("a", profile.DownloadPrompt{
+	worker := &profileProcess{}
+	w := &Workspace{data: State{Tabs: []Tab{{ID: "a", Name: "Kerja"}}, ActiveID: "a"}, processes: map[string]*profileProcess{"a": worker}}
+	w.queueDownloadPrompt("a", worker, profile.DownloadPrompt{
 		ID: "p1", Name: "gambar.png", Dir: dir, Path: imgPath, Source: "web.whatsapp.com",
 	})
 	prompts := w.PendingDownloads()

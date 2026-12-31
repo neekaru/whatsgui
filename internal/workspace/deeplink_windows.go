@@ -78,14 +78,12 @@ func (w *Workspace) OpenDeepLink(raw string) error {
 func (w *Workspace) navigateActiveProfile(link string) error {
 	w.mu.Lock()
 	id := w.data.ActiveID
+	w.mu.Unlock()
 	if id == "" {
-		w.mu.Unlock()
 		return errors.New("tidak ada tab aktif")
 	}
 	if err := w.start(id); err != nil {
-		w.mu.Unlock()
 		return err
 	}
-	w.mu.Unlock()
 	return w.RouteActiveURL(link)
 }

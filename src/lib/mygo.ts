@@ -65,20 +65,15 @@ export interface ExportHit {
  * profile. They live in features.json beside tabs.json.
  */
 export interface FeatureSettings {
-  undoSend: boolean;
   sortDownloads: boolean;
-  privacyBlur: boolean;
-  focusMode: boolean;
-  hideMutedStatus: boolean;
-  webRTCShield: boolean;
   autoCleanupCache: boolean;
   disableGpu: boolean;
   processPerSite: boolean;
   showShortcut: string;
   proxy: string;
   sortChatDownloads: boolean;
-  compactChatList: boolean;
   unloadIdle: boolean;
+  startInTray: boolean;
 }
 
 /** MediaDevice is a microphone or camera of the profile. */

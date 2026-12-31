@@ -4,7 +4,7 @@ const vm = require('node:vm');
 
 const script = require('./section.cjs').load('linked_device.js');
 
-function page({ withModules = true } = {}) {
+function page({ withModules = true, safeMode = false } = {}) {
   const timers = [];
   const env = { isWindows: false };
   const clients = {
@@ -18,6 +18,7 @@ function page({ withModules = true } = {}) {
     ? { WAWebBrowserInfo: record, WAWebCompanionRegClientUtils: {}, WAWebEnvironment: {} }
     : {};
   const window = {
+    __workspaceSafeMode: safeMode,
     require(name) {
       if (name === '__debug') return { modulesMap: modules };
       if (name === 'WAWebBrowserInfo') return record;
@@ -33,7 +34,7 @@ function page({ withModules = true } = {}) {
     setTimeout: (fn) => { timers.push(fn); return timers.length; },
     console: { error: () => {} },
   });
-  return { window, env, clients, record, modules, runTimer: () => timers.shift()?.() };
+  return { window, env, clients, record, modules, timers, runTimer: () => timers.shift()?.() };
 }
 
 test('linked device name and icon are reported as WhatsGUI for Windows', () => {
@@ -45,6 +46,14 @@ test('linked device name and icon are reported as WhatsGUI for Windows', () => {
   assert.equal(info.name, 'WhatsGUI');
   assert.equal(p.clients.getCompanionWebClientFromBrowser(), 'DESKTOP');
   assert.equal(p.env.isWindows, false);
+});
+
+test('safe mode does not rewrite the linked-device identity', () => {
+  const p = page({ safeMode: true });
+  assert.equal(p.window.__whatsguiLinkedNameHooked, undefined);
+  assert.equal(p.window.__whatsguiLinkedIconHooked, undefined);
+  assert.equal(p.record.defaultExport().os, 'Windows');
+  assert.deepEqual(p.timers, []);
 });
 
 test('linked device hook retries until WhatsApp modules appear', () => {

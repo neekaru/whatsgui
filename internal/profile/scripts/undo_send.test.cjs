@@ -2,7 +2,7 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const vm = require('node:vm');
 
-const script = require('./section.cjs').load('undo_send.js');
+const script = require('./section.cjs').loadUserscript('undo-send.user.js');
 
 function element() {
   const handlers = {};
@@ -28,7 +28,7 @@ function element() {
   };
 }
 
-function page({ withSendButton = true } = {}) {
+function page({ withSendButton = true, safeMode = false } = {}) {
   const handlers = [];
   const timeouts = new Map();
   let sequence = 0;
@@ -48,14 +48,7 @@ function page({ withSendButton = true } = {}) {
     querySelectorAll: () => [],
     createElement: () => element(),
   };
-  const window = { addEventListener: () => {} };
-  const listeners = [];
-  window.__workspaceFeatures = { undoSend: true };
-  window.__workspaceFeatureListeners = listeners;
-  window.__workspaceApplyFeatures = (next) => {
-    Object.assign(window.__workspaceFeatures, next || {});
-    for (const fn of listeners) fn(window.__workspaceFeatures);
-  };
+  const window = { addEventListener: () => {}, __workspaceSafeMode: safeMode };
   window.top = window;
   class FakeKeyboardEvent {
     constructor(type, init) { Object.assign(this, init, { type }); }
@@ -139,20 +132,19 @@ test('a second Enter sends at once', () => {
   assert.equal(p.sendClicks, 1);
 });
 
-test('the toggle is off by default and turning it off cancels a pending send', () => {
-  const p = page();
-  p.window.__workspaceFeatures = {};
-  assert.equal(p.keydown().prevented, false);
-  assert.equal(p.pendingTimers, 0);
+test('safe mode leaves Enter untouched and cancels a pending send before dispatch', () => {
+  const blocked = page({ safeMode: true });
+  assert.equal(blocked.keydown().prevented, false);
+  assert.equal(blocked.pendingTimers, 0);
 
-  p.window.__workspaceFeatures = { undoSend: true };
+  const p = page();
   p.keydown();
   assert.equal(p.pendingTimers, 1);
-  p.window.__workspaceApplyFeatures({ undoSend: false });
-  assert.equal(p.pendingTimers, 0);
-  assert.equal(p.body.children.length, 0);
-  assert.equal(p.sendClicks, 0);
+  p.window.__workspaceSafeMode = true;
   assert.equal(p.keydown().prevented, false);
+  p.runTimers();
+  assert.equal(p.sendClicks, 0);
+  assert.equal(p.body.children.length, 0);
 });
 
 test('manual send button click cancels the pending timer', () => {

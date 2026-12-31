@@ -6,6 +6,17 @@ const path = require('node:path');
 
 const script = require('./section.cjs').load('passive_events.js');
 
+test('safe mode leaves native event registration untouched', () => {
+  class Target extends EventTarget {}
+  const original = Target.prototype.addEventListener;
+  vm.runInNewContext(script, {
+    EventTarget: Target,
+    location: { origin: 'https://web.whatsapp.com' },
+    __workspaceSafeMode: true,
+  });
+  assert.equal(Target.prototype.addEventListener, original);
+});
+
 test('React root and portal handlers retain inherited once, abort and capture lifetimes', () => {
   // Node supplies real dispatch/removal/AbortSignal behavior. Chromium smoke
   // additionally checks passive cancellation, which Node does not implement.

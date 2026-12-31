@@ -4,8 +4,9 @@ const vm = require('node:vm');
 
 const script = require('./section.cjs').load('connection_watchdog.js');
 
-function page({ online = true, status = '' } = {}) {
+function page({ online = true, status = '', safeMode = false, signedIn = true } = {}) {
   const timers = [];
+  let intervals = 0;
   let reloads = 0;
   const listeners = {};
   const body = {
@@ -28,6 +29,7 @@ function page({ online = true, status = '' } = {}) {
   }
   const document = {
     body,
+    querySelector: () => signedIn ? {} : null,
     querySelectorAll: () => (status ? [{ textContent: status }] : []),
     createElement: () => element(),
     addEventListener: (type, fn) => { listeners['doc:' + type] = fn; },
@@ -35,7 +37,7 @@ function page({ online = true, status = '' } = {}) {
   const navigator = { onLine: online };
   const window = {
     addEventListener: (type, fn) => { listeners[type] = fn; },
-    __workspaceFeatures: {},
+    __workspaceSafeMode: safeMode,
   };
   window.top = window;
   vm.runInNewContext(script, {
@@ -45,10 +47,11 @@ function page({ online = true, status = '' } = {}) {
     location: { origin: 'https://web.whatsapp.com', reload: () => { reloads++; } },
     setTimeout: (fn, delay) => { timers.push({ fn, delay }); return timers.length; },
     clearTimeout: () => {},
-    setInterval: () => 1,
+    setInterval: () => { intervals++; return 1; },
   });
   return {
     body, listeners, timers, navigator,
+    get intervals() { return intervals; },
     get reloads() { return reloads; },
     runTimers() { for (const t of timers.splice(0)) t.fn(); },
   };
@@ -62,6 +65,12 @@ test('offline shows the retry banner but never auto-reloads while offline', () =
   assert.equal(p.timers.length, 0);
   toast.children[1].click();
   assert.equal(p.reloads, 1);
+});
+
+test('slow startup and pairing never trigger a reload loop', () => {
+  const p = page({ status: 'Menghubungkan…', signedIn: false });
+  p.runTimers();
+  assert.equal(p.reloads, 0);
 });
 
 test('stuck connecting while online reloads with backoff', () => {
@@ -87,4 +96,11 @@ test('online clears the banner and retry button reloads immediately', () => {
 test('connecting status text counts as stuck', () => {
   const p = page({ online: true, status: 'Menghubungkan…' });
   assert.equal(p.body.children.length, 1);
+});
+
+test('safe mode shows no connection UI and schedules no reload', () => {
+  const p = page({ online: true, status: 'Menghubungkan…', safeMode: true });
+  assert.equal(p.body.children.length, 0);
+  assert.equal(p.timers.length, 0);
+  assert.equal(p.intervals, 0);
 });

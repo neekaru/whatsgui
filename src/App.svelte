@@ -4,14 +4,16 @@
   import WidgetColorPicker from "./components/WidgetColorPicker.svelte";
   import { loadWidgetColors, setWidgetColor, useDarkInk, widgetColors } from "./lib/widgetColors.svelte";
   import { currentWindow } from "mygo-runtime";
-  import { Dialog, RadioGroup, Select, Separator, Switch, Tabs } from "bits-ui";
+  import { Dialog, RadioGroup, Select, Separator, Tabs } from "bits-ui";
   import {
+    Archive,
     Bell,
     Check,
     ChevronDown,
     CircleCheck,
     CodeXml,
     Download,
+    Gauge,
     Info,
     Mic,
     Minimize2,
@@ -24,6 +26,7 @@
     Power,
     RefreshCw,
     Settings,
+    SlidersHorizontal,
     Square,
     Sun,
     Trash,
@@ -31,8 +34,11 @@
     Wrench,
     X,
   } from "@lucide/svelte";
-  import { Workspace, events, type State, type MediaSettings, type DownloadItem, type DownloadPrompt, type UpdateInfo, type UpdateProgress, type FeatureSettings } from "./lib/mygo";
-  import { fileKind, joinPath } from "./lib/downloads";
+  import { Workspace, events, type State, type MediaSettings, type DownloadItem, type DownloadPrompt, type UpdateInfo, type UpdateProgress } from "./lib/mygo";
+  import { fileKind, formatBytes, joinPath } from "./lib/downloads";
+  import ChatArchiveSettings from "./components/ChatArchiveSettings.svelte";
+  import DeviceTest from "./components/DeviceTest.svelte";
+  import WorkspacePreferences from "./components/WorkspacePreferences.svelte";
   import { PROFILE_ICONS } from "./lib/profileIcons";
   import ProfileIcon from "./components/ProfileIcon.svelte";
   import NotificationSettings from "./components/NotificationSettings.svelte";
@@ -45,7 +51,19 @@
 
   type Pending = "startup" | "create" | "rename" | "icon" | "remove" | "activate" | "reload" | "cache" | "devices" | "devtools";
   type Form = "none" | "create" | "rename" | "delete";
-  type SettingsTab = "appearance" | "devices" | "notifications" | "volume" | "maintenance" | "about";
+  const settingsTabs = [
+    ["appearance", "Tampilan", Palette],
+    ["devices", "Audio & Video", Mic],
+    ["notifications", "Notifikasi", Bell],
+    ["volume", "Volume", Volume2],
+    ["downloads", "Unduhan", Download],
+    ["archive", "Arsip Chat", Archive],
+    ["userscripts", "Userscript", CodeXml],
+    ["performance", "Performa", Gauge],
+    ["system", "Sistem", SlidersHorizontal],
+    ["maintenance", "Pemeliharaan", Wrench],
+    ["about", "Tentang", Info],
+  ] as const;
 
   let model = $state<State>({ tabs: [], activeId: "", waiting: [] });
   let loading = $state(true);
@@ -56,7 +74,7 @@
   let formIcon = $state("message");
   let target = $state<string | null>(null);
   let iconPickerOpen = $state(false);
-  let userscriptsOpen = $state(false);
+  let scriptsVisited = $state(false);
   // The profile runs in a child window placed over the shell; a dialog hides
   // it. This still of the page paints behind the dialog so it never shows an
   // empty background.
@@ -69,7 +87,7 @@
   let captureSeq = 0;
   let maximized = $state(false);
   let settingsOpen = $state(false);
-  let settingsTab = $state<SettingsTab>("appearance");
+  let settingsTab = $state("appearance");
   let theme = $state<"system" | "light" | "dark">("system");
   const widgetColor = $derived(widgetColors[model.activeId] ?? "");
   let devices = $state<MediaSettings | null>(null);
@@ -95,149 +113,18 @@
   let updateChecking = $state(false);
   let updateProgress = $state<UpdateProgress | null>(null);
   let updateNotesOpen = $state(false);
-  let features = $state<FeatureSettings>({
-    undoSend: false,
-    sortDownloads: false,
-    privacyBlur: false,
-    focusMode: false,
-    hideMutedStatus: false,
-    webRTCShield: false,
-    autoCleanupCache: false,
-    disableGpu: false,
-    processPerSite: false,
-    showShortcut: "",
-    proxy: "",
-    sortChatDownloads: false,
-    compactChatList: false,
-    unloadIdle: false,
-  });
-  let cacheBytes = $state(0);
+  let cacheBytes = $state<number>();
+  let measuringCache = $state(false);
   let diagnosticsCopied = $state(false);
   let onboardOpen = $state(false);
-  let deviceOpen = $state(false);
-  let devCamOn = $state(false);
-  let devScreenOn = $state(false);
-  let devMicOn = $state(false);
-  let devMicLevel = $state(0);
-  let devMsg = $state("");
-  let devCamStream: MediaStream | null = null;
-  let devMicStream: MediaStream | null = null;
-  let devScreenStream: MediaStream | null = null;
-  let devAudioCtx: AudioContext | null = null;
-  let devVideo = $state<HTMLVideoElement | null>(null);
-  let devScreenVideo = $state<HTMLVideoElement | null>(null);
-  let devMicTimer: number | undefined;
-
-  function stopDevCam() {
-    devCamStream?.getTracks().forEach((track) => track.stop());
-    devCamStream = null;
-    if (devVideo) devVideo.srcObject = null;
-    devCamOn = false;
-  }
-  function stopDevScreen() {
-    devScreenStream?.getTracks().forEach((track) => track.stop());
-    devScreenStream = null;
-    if (devScreenVideo) devScreenVideo.srcObject = null;
-    devScreenOn = false;
-  }
-  function stopDevMic() {
-    window.clearInterval(devMicTimer);
-    devMicStream?.getTracks().forEach((track) => track.stop());
-    devMicStream = null;
-    void devAudioCtx?.close().catch(() => {});
-    devAudioCtx = null;
-    devMicOn = false;
-    devMicLevel = 0;
-  }
-  function stopAllDev() {
-    stopDevCam();
-    stopDevScreen();
-    stopDevMic();
-  }
-  async function toggleDevCam() {
-    if (devCamOn) return stopDevCam();
-    devMsg = "";
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({ video: true });
-      devCamStream = stream;
-      if (devVideo) {
-        devVideo.srcObject = stream;
-        await devVideo.play().catch(() => {});
-      }
-      devCamOn = true;
-    } catch (e) {
-      devMsg = "Kamera gagal: " + (e instanceof Error ? e.message : String(e));
-    }
-  }
-  async function toggleDevMic() {
-    if (devMicOn) return stopDevMic();
-    devMsg = "";
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      devMicStream = stream;
-      const ctx = new AudioContext();
-      devAudioCtx = ctx;
-      const source = ctx.createMediaStreamSource(stream);
-      const analyser = ctx.createAnalyser();
-      analyser.fftSize = 512;
-      source.connect(analyser);
-      const data = new Uint8Array(analyser.frequencyBinCount);
-      devMicTimer = window.setInterval(() => {
-        analyser.getByteTimeDomainData(data);
-        let peak = 0;
-        for (const v of data) peak = Math.max(peak, Math.abs(v - 128));
-        devMicLevel = Math.min(100, Math.round((peak / 128) * 100));
-      }, 100);
-      devMicOn = true;
-    } catch (e) {
-      devMsg = "Mikrofon gagal: " + (e instanceof Error ? e.message : String(e));
-    }
-  }
-  function testDevSpeaker() {
-    try {
-      const ctx = new AudioContext();
-      const osc = ctx.createOscillator();
-      const gain = ctx.createGain();
-      osc.frequency.value = 440;
-      gain.gain.value = 0.15;
-      osc.connect(gain);
-      gain.connect(ctx.destination);
-      osc.start();
-      osc.stop(ctx.currentTime + 0.6);
-      window.setTimeout(() => void ctx.close().catch(() => {}), 900);
-      devMsg = "Nada tes diputar (440 Hz).";
-    } catch (e) {
-      devMsg = "Speaker gagal: " + (e instanceof Error ? e.message : String(e));
-    }
-  }
-  async function toggleDevScreen() {
-    if (devScreenOn) return stopDevScreen();
-    devMsg = "";
-    try {
-      const stream = await navigator.mediaDevices.getDisplayMedia({ video: true });
-      devScreenStream = stream;
-      if (devScreenVideo) {
-        devScreenVideo.srcObject = stream;
-        await devScreenVideo.play().catch(() => {});
-      }
-      stream.getVideoTracks()[0]?.addEventListener("ended", stopDevScreen);
-      devScreenOn = true;
-    } catch (e) {
-      devMsg = "Berbagi layar gagal: " + (e instanceof Error ? e.message : String(e));
-    }
-  }
-  function closeDeviceTest() {
-    stopAllDev();
-    deviceOpen = false;
-  }
-
-  function finishOnboarding() {
+  let dismissWelcome = $state(true);
+  function finishOnboarding(open: boolean) {
+    if (open || !dismissWelcome) return;
     try {
       localStorage.setItem("whatsgui-onboarded", "1");
     } catch {
-      // storage unavailable: show again next launch
+      // A storage restriction should not block access to profiles.
     }
-    onboardOpen = false;
   }
 
   let view = $state<HTMLElement>();
@@ -248,44 +135,6 @@
 
   const busy = $derived(pending !== null);
   const active = $derived(model.tabs.find((tab) => tab.id === model.activeId) ?? null);
-  const totalUnread = $derived(model.tabs.reduce((sum, tab) => sum + (tab.unread || 0), 0));
-  let exportQuery = $state("");
-  let exportHits = $state<{ file: string; chat: string; line: string }[]>([]);
-  let exportMsg = $state("");
-  let exportBusy = $state(false);
-  async function exportActiveChat() {
-    exportBusy = true;
-    exportMsg = "";
-    try {
-      await Workspace.exportCurrentChat();
-      exportMsg = "Chat aktif diekspor ke folder arsip.";
-    } catch (e) {
-      exportMsg = e instanceof Error ? e.message : String(e);
-    } finally {
-      exportBusy = false;
-    }
-  }
-  async function exportAllChats() {
-    exportBusy = true;
-    exportMsg = "Ekspor massal berjalan di profil aktif (bisa beberapa menit)...";
-    try {
-      await Workspace.exportAllChats();
-      exportMsg = "Ekspor massal berjalan di latar (bisa beberapa menit); cari arsipnya setelah selesai.";
-    } catch (e) {
-      exportMsg = e instanceof Error ? e.message : String(e);
-    } finally {
-      exportBusy = false;
-    }
-  }
-  async function searchExportArchive() {
-    exportMsg = "";
-    try {
-      exportHits = (await Workspace.searchExports(exportQuery)) ?? [];
-      if (!exportHits.length) exportMsg = "Tidak ada hasil.";
-    } catch (e) {
-      exportMsg = e instanceof Error ? e.message : String(e);
-    }
-  }
   const targetTab = $derived(model.tabs.find((tab) => tab.id === target) ?? null);
   const currentPrompt = $derived(downloadPrompts[0] ?? null);
   const activeDownloadCount = $derived(downloads.filter((item) => item.state === "active").length);
@@ -298,7 +147,7 @@
     }
     return joinPath(promptDir, trimmed);
   });
-  const isModalOpen = $derived(settingsOpen || userscriptsOpen || form !== "none" || iconPickerOpen || downloadsOpen || currentPrompt !== null);
+  const isModalOpen = $derived(onboardOpen || settingsOpen || updateNotesOpen || form !== "none" || iconPickerOpen || downloadsOpen || currentPrompt !== null);
   // A stable primitive, so a workspace push that carries a new object but the
   // same tab does not re-run the placement effect.
   const activeTabId = $derived(model.activeId);
@@ -329,12 +178,9 @@
 
   function applyDownloads(list: DownloadItem[]) {
     downloads = list;
-    for (const item of list.slice(0, 8)) {
-      if (item.state === "done") void ensureDownloadPreview(item);
+    if (downloadsOpen) {
+      for (const item of list.slice(0, 8)) void ensureDownloadPreview(item);
     }
-    void Workspace.downloadDirectory()
-      .then((dir) => { if (dir) downloadDir = dir; })
-      .catch(() => {});
   }
 
   async function pickPromptFolder() {
@@ -373,6 +219,7 @@
   }
 
   async function openDownloadsModal() {
+    downloadDir = "";
     downloadsOpen = true;
     error = "";
     try {
@@ -455,6 +302,7 @@
 
   async function submitForm(e: SubmitEvent) {
     e.preventDefault();
+    if (busy) return;
     const value = name.trim();
     if (!value) {
       error = "Nama profil tidak boleh kosong.";
@@ -463,17 +311,11 @@
     }
     if (form === "create") {
       const iconChoice = formIcon;
-      const next = await run("create", async () => {
-        const created = await Workspace.create(value);
-        if (iconChoice && iconChoice !== "message" && created.activeId) {
-          return Workspace.setIcon(created.activeId, iconChoice);
-        }
-        return created;
-      });
-      if (next) {
-        model = next;
-        await closeForm();
-      }
+      const created = await run("create", () => Workspace.create(value));
+      if (!created) return;
+      model = created;
+      await closeForm();
+      if (iconChoice !== "message") await chooseProfileIcon(created.activeId, iconChoice);
     } else if (form === "rename") {
       const id = target;
       if (!id) return;
@@ -556,34 +398,11 @@
     }
   }
 
-  async function setFeature(key: keyof FeatureSettings, value: boolean) {
-    const next = { ...features, [key]: value };
-    features = next;
-    try {
-      await Workspace.setFeatures(next);
-    } catch (e) {
-      features = { ...next, [key]: !value };
-      error = reason(e);
-    }
-  }
-
   async function setProfileTheme(value: string) {
     if (!active) return;
     try {
       model = await Workspace.setProfileTheme(active.id, value);
     } catch (e) {
-      error = reason(e);
-    }
-  }
-
-  async function setTextFeature(key: "showShortcut" | "proxy", value: string) {
-    const previous = features[key];
-    const next = { ...features, [key]: value.trim() };
-    features = next;
-    try {
-      await Workspace.setFeatures(next);
-    } catch (e) {
-      features = { ...next, [key]: previous };
       error = reason(e);
     }
   }
@@ -599,23 +418,34 @@
     }
   }
 
-  function formatCacheBytes(bytes: number) {
-    if (bytes < 1024) return `${bytes} B`;
-    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-    return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  async function measureCache() {
+    measuringCache = true;
+    try {
+      cacheBytes = await Workspace.cacheSize();
+    } catch (e) {
+      error = reason(e);
+    } finally {
+      measuringCache = false;
+    }
   }
 
   function setTheme(value: "system" | "light" | "dark") {
     theme = value;
     document.documentElement.dataset.theme = value;
-    localStorage.setItem("workspace-theme", value);
+    try {
+      localStorage.setItem("workspace-theme", value);
+    } catch {
+      // Embedded storage may be unavailable. Still apply the theme this session.
+    }
     void Workspace.setTheme(value).catch(() => {});
   }
 
-  function openSettings() {
-    settingsOpen = true;
+  function openSettings(tab = "appearance") {
+    settingsTab = tab;
+    scriptsVisited = tab === "userscripts";
     settingsMessage = "";
     error = "";
+    settingsOpen = true;
   }
 
   async function loadDevices(id: string) {
@@ -656,6 +486,7 @@
       return true;
     });
     if (ok) {
+      cacheBytes = undefined;
       settingsMessage = "Cache profil aktif berhasil dibersihkan.";
     }
   }
@@ -699,10 +530,11 @@
     const el = view;
     const activeId = activeTabId;
     const modalActive = isModalOpen;
-    const skipCapture = settingsOpen;
+    const skipCapture = onboardOpen || settingsOpen || form === "create" || updateNotesOpen;
     if (!el) return;
 
     let cancelled = false;
+    let resizeQueue = Promise.resolve();
     const apply = (hide: boolean) => {
       const rect = el.getBoundingClientRect();
       const width = hide ? 0 : Math.round(rect.width);
@@ -714,11 +546,16 @@
       const next = `${activeId}|${x}|${y}|${width}|${height}|${scale}|${hide}`;
       if (next === childKey) return;
       childKey = next;
-      void Workspace.resize({ x, y, width, height, scale }).catch((e: unknown) => {
-        error = reason(e);
-      });
+      // Bound calls run on separate goroutines. Keep hide and show in the
+      // order the UI requested so a late hide can't overwrite the new bounds.
+      resizeQueue = resizeQueue
+        .then(() => Workspace.resize({ x, y, width, height, scale }))
+        .catch((e: unknown) => {
+          error = reason(e);
+        });
     };
 
+    let capturing = false;
     const capture = (needed: string) => {
       const token = ++captureSeq;
       const release = (still: string) => {
@@ -751,16 +588,17 @@
         apply(false);
         return;
       }
-      const needed = activeId || "";
-      if (!needed) return; // no profile means nothing to hide or show
-      // Settings must not wait for WebView2 capture and JPEG encoding before
-      // the child window gets out of the way. Other dialogs keep their still.
-      if (skipCapture || hiddenFor) {
-        hiddenFor = needed;
+      // Set empty bounds even before the first worker attaches. Otherwise its
+      // HWND can cover the welcome dialog until it is dismissed.
+      if (skipCapture || !activeId || hiddenFor) {
+        hiddenFor = activeId;
         apply(true);
         return;
       }
-      capture(needed);
+      if (!capturing) {
+        capturing = true;
+        capture(activeId);
+      }
     };
 
     const observer = new ResizeObserver(report);
@@ -812,9 +650,6 @@
     }
   }
 
-  function focusTab(index: number) {
-    tablist?.querySelectorAll<HTMLButtonElement>('[role="tab"]')[index]?.focus();
-  }
 
   function onTabsWheel(e: WheelEvent) {
     const el = e.currentTarget as HTMLElement;
@@ -830,7 +665,13 @@
   }
 
   onMount(() => {
-    const storedTheme = localStorage.getItem("workspace-theme");
+    let storedTheme: string | null = null;
+    try {
+      storedTheme = localStorage.getItem("workspace-theme");
+      onboardOpen = !localStorage.getItem("whatsgui-onboarded");
+    } catch {
+      // Missing local preferences must not stop the workspace from starting.
+    }
     setTheme(storedTheme === "dark" || storedTheme === "light" ? storedTheme : "system");
     const offState = events.workspaceChanged.on((next) => {
       model = next;
@@ -877,34 +718,26 @@
     window.addEventListener("resize", onResize);
     void syncMaximized();
 
-    try {
-      if (!localStorage.getItem("whatsgui-onboarded")) onboardOpen = true;
-    } catch {
-      // ignore storage errors
-    }
-
     void (async () => {
       const next = await run("startup", () => Workspace.state());
-      if (next) {
-        loadWidgetColors(next);
-        model = next;
-      }
       loading = false;
+      if (next) {
+        model = next;
+        try {
+          loadWidgetColors(next);
+        } catch {
+          // Widget colors are optional, unlike profile placement.
+        }
+      }
       try {
-        const [list, dir, pendingPrompts, ver, savedFeatures, cacheSize] = await Promise.all([
+        const [list, pendingPrompts, ver] = await Promise.all([
           Workspace.downloads(),
-          Workspace.downloadDirectory(),
           Workspace.pendingDownloads(),
           Workspace.appVersion(),
-          Workspace.features(),
-          Workspace.cacheSize(),
         ]);
-        if (typeof cacheSize === "number") cacheBytes = cacheSize;
         applyDownloads(list);
-        if (dir) downloadDir = dir;
         if (pendingPrompts.length) downloadPrompts = pendingPrompts;
         if (ver) appVersion = ver;
-        if (savedFeatures) features = savedFeatures;
       } catch {
         // Non-fatal on startup
       }
@@ -932,10 +765,7 @@
   <!-- Titlebar Tabs and Window Captions -->
   <header class="titlebar">
     <Tabs.Root
-      value={model.activeId}
-      onValueChange={(id) => {
-        if (id) void activate(id);
-      }}
+      bind:value={() => model.activeId, activate}
       activationMode="automatic"
       class="tabs-root"
     >
@@ -959,21 +789,6 @@
         {/each}
       </Tabs.List>
     </Tabs.Root>
-
-    {#if model.tabs.length > 1 && totalUnread > 0}
-      <span
-        class="tab-count total-unread"
-        title={`${totalUnread} belum dibaca lintas akun`}
-        aria-label={`${totalUnread} belum dibaca lintas akun`}
-      >{totalUnread > 99 ? "99+" : totalUnread}</span>
-    {/if}
-    {#if (model.waiting?.length ?? 0) > 0}
-      <span
-        class="tab-count total-unread"
-        title={model.waiting.map((item) => `${item.profile}: ${item.chat}`).join("\n")}
-        aria-label={`${model.waiting.length} chat menunggu balasan`}
-      >⏳ {model.waiting.length}</span>
-    {/if}
 
     <button
       type="button"
@@ -1043,6 +858,11 @@
         {#if active.unread > 0}
           <span class="profile-unread-pill">{active.unread} belum dibaca</span>
         {/if}
+        {#if model.waiting?.length}
+          <span class="profile-unread-pill" title={model.waiting.map(item => `${item.profile}: ${item.chat}`).join("\n")}>
+            {model.waiting.length} menunggu balasan
+          </span>
+        {/if}
       {:else}
         <span class="profile-empty-hint">Belum ada profil aktif</span>
       {/if}
@@ -1108,11 +928,8 @@
         type="button"
         disabled={busy}
         aria-label="Userscript"
-        aria-expanded={userscriptsOpen}
-        onclick={() => {
-          error = "";
-          userscriptsOpen = true;
-        }}
+        aria-expanded={settingsOpen && settingsTab === "userscripts"}
+        onclick={() => openSettings("userscripts")}
         title="Userscript"
       >
         <CodeXml size={14} strokeWidth={1.9} class="t-icon" aria-hidden="true" />
@@ -1124,7 +941,7 @@
         disabled={busy}
         aria-label="Pengaturan"
         aria-expanded={settingsOpen}
-        onclick={openSettings}
+        onclick={() => openSettings()}
         title="Pengaturan"
       >
         <Settings size={14} strokeWidth={1.9} class="t-icon" aria-hidden="true" />
@@ -1189,51 +1006,7 @@
     </div>
   {/if}
 
-  <!-- DEVICE TEST MODAL -->
-<Dialog.Root bind:open={deviceOpen} onOpenChange={(open) => { deviceOpen = open; if (!open) { stopAllDev(); devMsg = ""; } }}>
-  <Dialog.Portal>
-    <Dialog.Overlay class="modal-backdrop" />
-    <Dialog.Content class="modal" aria-labelledby="device-title">
-      <div class="modal-header">
-        <div class="modal-header-info">
-          <div>
-            <Dialog.Title id="device-title" class="modal-title">Tes Perangkat</Dialog.Title>
-            <p class="modal-desc">Pastikan kamera, mikrofon, speaker, dan berbagi layar berfungsi.</p>
-          </div>
-        </div>
-      </div>
-      <div style="display:flex; flex-direction:column; gap:12px;">
-        <div style="display:flex; gap:8px; flex-wrap:wrap;">
-          <button class="btn btn-secondary" type="button" onclick={toggleDevCam}>{devCamOn ? "Matikan Kamera" : "Tes Kamera"}</button>
-          <button class="btn btn-secondary" type="button" onclick={toggleDevMic}>{devMicOn ? "Matikan Mikrofon" : "Tes Mikrofon"}</button>
-          <button class="btn btn-secondary" type="button" onclick={testDevSpeaker}>Tes Speaker</button>
-          <button class="btn btn-secondary" type="button" onclick={toggleDevScreen}>{devScreenOn ? "Stop Berbagi Layar" : "Tes Berbagi Layar"}</button>
-        </div>
-        {#if devMicOn}
-          <div>
-            <div style="font-size:12px; margin-bottom:4px;">Level mikrofon: {devMicLevel}%</div>
-            <div style="height:8px; background:var(--border); border-radius:4px; overflow:hidden;">
-              <div style="height:100%; width:{devMicLevel}%; background:var(--accent);"></div>
-            </div>
-          </div>
-        {/if}
-        <video bind:this={devVideo} autoplay playsinline muted style="display:{devCamOn ? 'block' : 'none'}; width:100%; max-height:240px; border-radius:8px; background:#000;"></video>
-        <video bind:this={devScreenVideo} autoplay playsinline muted style="display:{devScreenOn ? 'block' : 'none'}; width:100%; max-height:240px; border-radius:8px; background:#000;"></video>
-        {#if devMsg}
-          <p class="modal-desc">{devMsg}</p>
-        {/if}
-      </div>
-      <div class="modal-footer">
-        <div class="modal-footer-btns">
-          <Dialog.Close class="btn btn-primary" type="button" onclick={closeDeviceTest}>Tutup</Dialog.Close>
-        </div>
-      </div>
-    </Dialog.Content>
-  </Dialog.Portal>
-</Dialog.Root>
-
-<!-- FIRST-RUN WIZARD MODAL -->
-  <Dialog.Root bind:open={onboardOpen}>
+  <Dialog.Root bind:open={onboardOpen} onOpenChange={finishOnboarding}>
     <Dialog.Portal>
       <Dialog.Overlay class="modal-backdrop" />
       <Dialog.Content class="modal modal-sm" aria-labelledby="onboard-title">
@@ -1249,16 +1022,19 @@
           </Dialog.Close>
         </div>
         <div class="modal-body">
-          <ul class="info-alert" style="display:block; margin:0; padding-left:28px;">
-            <li>Setiap tab adalah profil WhatsApp dengan sesi WebView2 sendiri.</li>
-            <li>Klik ikon tray untuk membuka jendela; tutup jendela = tetap berjalan di tray.</li>
-            <li>Atur tema, notifikasi, DND, dan fitur tambahan di Pengaturan.</li>
-            <li>Pembaruan aplikasi ada di Pengaturan → Pemeliharaan.</li>
+          <ul class="welcome-list">
+            <li>Setiap tab menyimpan satu akun WhatsApp. Gunakan tombol <strong>+</strong> untuk menambah profil.</li>
+            <li>Atur tampilan dan notifikasi di Pengaturan. Buka <strong>Userscript</strong> untuk memasang fitur tambahan.</li>
+            <li>Menutup jendela tetap menjalankan WhatsGUI di tray. Pilih <strong>Keluar</strong> untuk menghentikannya.</li>
           </ul>
+          <label class="welcome-dismiss">
+            <input type="checkbox" bind:checked={dismissWelcome} />
+            Jangan tampilkan lagi saat startup
+          </label>
         </div>
         <div class="modal-footer">
           <div class="modal-footer-btns">
-            <Dialog.Close class="btn btn-primary" type="button" onclick={finishOnboarding}>
+            <Dialog.Close class="btn btn-primary" type="button">
               Mulai
             </Dialog.Close>
           </div>
@@ -1358,39 +1134,7 @@
     </Dialog.Portal>
   </Dialog.Root>
 
-  <!-- USERSCRIPT MODAL (Toolbar Action next to Settings) -->
-  <Dialog.Root bind:open={userscriptsOpen}>
-    <Dialog.Portal>
-      <Dialog.Overlay class="modal-backdrop" />
-      <Dialog.Content class="modal modal-lg" aria-labelledby="userscripts-title">
-        <div class="modal-header">
-          <div class="modal-header-info">
-            <div>
-              <Dialog.Title id="userscripts-title" class="modal-title">Userscript</Dialog.Title>
-              <p class="modal-subtitle">Kelola skrip JavaScript kustom untuk WhatsApp Web.</p>
-            </div>
-          </div>
-          <Dialog.Close class="modal-close-btn" type="button" aria-label="Tutup userscript" title="Tutup (Esc)">
-            <X size={14} strokeWidth={2} />
-          </Dialog.Close>
-        </div>
-
-        <div class="modal-body">
-          <UserscriptSettings hasActiveProfile={Boolean(active)} onReloadActive={reloadProfile} />
-        </div>
-
-        <div class="modal-footer">
-          <div class="modal-footer-btns">
-            <Dialog.Close class="btn btn-primary" type="button">
-              Selesai
-            </Dialog.Close>
-          </div>
-        </div>
-      </Dialog.Content>
-    </Dialog.Portal>
-  </Dialog.Root>
-
-  <!-- SETTINGS MODAL (Two-column Desktop Settings with Bits UI) -->
+  <!-- SETTINGS MODAL -->
   <Dialog.Root bind:open={settingsOpen}>
     <Dialog.Portal>
       <Dialog.Overlay class="modal-backdrop" />
@@ -1413,32 +1157,23 @@
           </Dialog.Close>
         </div>
 
-        <Tabs.Root bind:value={settingsTab} orientation="vertical" class="settings-shell">
+        <Tabs.Root
+          bind:value={settingsTab}
+          onValueChange={tab => {
+            settingsMessage = "";
+            error = "";
+            if (tab === "userscripts") scriptsVisited = true;
+          }}
+          orientation="vertical"
+          class="settings-shell"
+        >
           <Tabs.List class="settings-nav" aria-label="Kategori Pengaturan">
-            <Tabs.Trigger value="appearance" class="settings-nav-item">
-              <Palette size={15} strokeWidth={1.9} />
-              <span>Tampilan</span>
-            </Tabs.Trigger>
-            <Tabs.Trigger value="devices" class="settings-nav-item">
-              <Mic size={15} strokeWidth={1.9} />
-              <span>Audio &amp; Video</span>
-            </Tabs.Trigger>
-            <Tabs.Trigger value="notifications" class="settings-nav-item">
-              <Bell size={15} strokeWidth={1.9} />
-              <span>Notifikasi</span>
-            </Tabs.Trigger>
-            <Tabs.Trigger value="volume" class="settings-nav-item">
-              <Volume2 size={15} strokeWidth={1.9} />
-              <span>Volume</span>
-            </Tabs.Trigger>
-            <Tabs.Trigger value="maintenance" class="settings-nav-item">
-              <Wrench size={15} strokeWidth={1.9} />
-              <span>Pemeliharaan</span>
-            </Tabs.Trigger>
-            <Tabs.Trigger value="about" class="settings-nav-item">
-              <Info size={15} strokeWidth={1.9} />
-              <span>Tentang</span>
-            </Tabs.Trigger>
+            {#each settingsTabs as [id, label, Icon]}
+              <Tabs.Trigger value={id} class="settings-nav-item">
+                <Icon size={15} strokeWidth={1.9} />
+                <span>{label}</span>
+              </Tabs.Trigger>
+            {/each}
           </Tabs.List>
 
           <div class="settings-content-pane">
@@ -1531,6 +1266,9 @@
             </Tabs.Content>
 
             <Tabs.Content value="devices" class="settings-sections">
+              {#if settingsOpen && settingsTab === "devices"}
+                <DeviceTest />
+              {/if}
               {#if !active}
                 <div class="info-alert">
                   <p>Pilih profil terlebih dahulu untuk mengonfigurasi perangkat audio dan video.</p>
@@ -1680,266 +1418,19 @@
               {/if}
             </Tabs.Content>
 
+            <WorkspacePreferences tab={settingsTab} activeId={model.activeId} />
+
+            <Tabs.Content value="archive" class="settings-sections">
+              <ChatArchiveSettings hasActiveProfile={Boolean(active)} />
+            </Tabs.Content>
+
+            <Tabs.Content value="userscripts" class="settings-sections">
+              {#if scriptsVisited}
+                <UserscriptSettings hasActiveProfile={Boolean(active)} onReloadActive={reloadProfile} />
+              {/if}
+            </Tabs.Content>
+
             <Tabs.Content value="maintenance" class="settings-sections">
-              <section class="settings-section">
-                <header class="settings-section-head">
-                  <div>
-                    <h3 class="settings-section-title">Fitur Tambahan</h3>
-                    <p class="settings-section-desc">Perilaku opsional pada semua profil WhatsApp.</p>
-                  </div>
-                </header>
-
-                <div class="setting-list">
-                  <div class="setting-item">
-                    <div class="setting-item-info">
-                      <span class="setting-item-label">Undo Send</span>
-                      <p class="setting-item-desc">Tahan Enter 5 detik sebelum mengirim, dengan tombol Batalkan dan Enter kedua untuk mengirim langsung.</p>
-                    </div>
-                    <Switch.Root
-                      class="bits-switch"
-                      checked={features.undoSend}
-                      onCheckedChange={(checked) => void setFeature("undoSend", checked)}
-                      aria-label="Undo Send"
-                    >
-                      <Switch.Thumb class="bits-switch-thumb" />
-                    </Switch.Root>
-                  </div>
-
-                  <div class="setting-item">
-                    <div class="setting-item-info">
-                      <span class="setting-item-label">Kelompokkan Unduhan per Jenis</span>
-                      <p class="setting-item-desc">Simpan unduhan baru ke subfolder Dokumen, Gambar, Video, Audio, Arsip, atau Lainnya.</p>
-                    </div>
-                    <Switch.Root
-                      class="bits-switch"
-                      checked={features.sortDownloads}
-                      onCheckedChange={(checked) => void setFeature("sortDownloads", checked)}
-                      aria-label="Kelompokkan unduhan per jenis"
-                    >
-                      <Switch.Thumb class="bits-switch-thumb" />
-                    </Switch.Root>
-                  </div>
-
-                  <div class="setting-item">
-                    <div class="setting-item-info">
-                      <span class="setting-item-label">Arsip Chat</span>
-                      <p class="setting-item-desc">Ekspor chat aktif atau sampai 100 chat dari profil aktif ke folder arsip (teks), lalu cari isinya.</p>
-                    </div>
-                    <div style="display:flex; gap:8px; flex-wrap:wrap;">
-                      <button class="btn btn-secondary" type="button" disabled={exportBusy} onclick={exportActiveChat}>Ekspor Chat Aktif</button>
-                      <button class="btn btn-secondary" type="button" disabled={exportBusy} onclick={exportAllChats}>Ekspor Semua Chat</button>
-                    </div>
-                  </div>
-
-                  <div class="setting-item">
-                    <div class="setting-item-info">
-                      <span class="setting-item-label">Cari Arsip Chat</span>
-                      <p class="setting-item-desc">Cari kata kunci di semua file ekspor (maksimal 100 hasil).</p>
-                      <div style="display:flex; gap:8px; margin-top:6px;">
-                        <input type="search" placeholder="Kata kunci..." bind:value={exportQuery} onkeydown={(e) => { if (e.key === "Enter") void searchExportArchive(); }} style="flex:1; padding:4px 8px; border-radius:6px; border:1px solid var(--border); background:transparent; color:inherit;" />
-                        <button class="btn btn-secondary" type="button" onclick={searchExportArchive}>Cari</button>
-                      </div>
-                      {#if exportMsg}<p class="setting-item-desc">{exportMsg}</p>{/if}
-                      {#if exportHits.length}
-                        <ul style="margin:6px 0 0; padding-left:16px; max-height:160px; overflow:auto; font-size:12px;">
-                          {#each exportHits as hit}
-                            <li><strong>{hit.chat}</strong>: {hit.line}</li>
-                          {/each}
-                        </ul>
-                      {/if}
-                    </div>
-                  </div>
-
-                  <div class="setting-item">
-                    <div class="setting-item-info">
-                      <span class="setting-item-label">Tes Perangkat</span>
-                      <p class="setting-item-desc">Uji kamera, mikrofon, speaker, dan berbagi layar di jendela ini.</p>
-                    </div>
-                    <button class="btn btn-secondary" type="button" onclick={() => { deviceOpen = true; devMsg = ""; }}>Mulai Tes</button>
-                  </div>
-
-                  <div class="setting-item">
-                    <div class="setting-item-info">
-                      <span class="setting-item-label">Daftar Chat Ringkas</span>
-                      <p class="setting-item-desc">Persempit kolom daftar chat WhatsApp agar area percakapan lebih lega.</p>
-                    </div>
-                    <Switch.Root
-                      class="bits-switch"
-                      checked={features.compactChatList}
-                      onCheckedChange={(checked) => void setFeature("compactChatList", checked)}
-                      aria-label="Daftar chat ringkas"
-                    >
-                      <Switch.Thumb class="bits-switch-thumb" />
-                    </Switch.Root>
-                  </div>
-
-                  <div class="setting-item">
-                    <div class="setting-item-info">
-                      <span class="setting-item-label">Bebaskan RAM Profil Idle</span>
-                      <p class="setting-item-desc">Hentikan profil yang tidak dibuka selama 15 menit; profil dimulai lagi saat tabnya dipilih. Notifikasi profil idle berhenti selama dihentikan.</p>
-                    </div>
-                    <Switch.Root
-                      class="bits-switch"
-                      checked={features.unloadIdle}
-                      onCheckedChange={(checked) => void setFeature("unloadIdle", checked)}
-                      aria-label="Bebaskan RAM profil idle"
-                    >
-                      <Switch.Thumb class="bits-switch-thumb" />
-                    </Switch.Root>
-                  </div>
-
-                  <div class="setting-item">
-                    <div class="setting-item-info">
-                      <span class="setting-item-label">Folder Unduhan per Chat</span>
-                      <p class="setting-item-desc">Simpan unduhan ke subfolder bernama chat yang sedang terbuka (diutamakan daripada pengelompokan per jenis).</p>
-                    </div>
-                    <Switch.Root
-                      class="bits-switch"
-                      checked={features.sortChatDownloads}
-                      onCheckedChange={(checked) => void setFeature("sortChatDownloads", checked)}
-                      aria-label="Folder unduhan per chat"
-                    >
-                      <Switch.Thumb class="bits-switch-thumb" />
-                    </Switch.Root>
-                  </div>
-
-                  <div class="setting-item">
-                    <div class="setting-item-info">
-                      <span class="setting-item-label">Privacy Blur</span>
-                      <p class="setting-item-desc">Buramkan daftar chat dan header sampai kursor diarahkan ke sana.</p>
-                    </div>
-                    <Switch.Root
-                      class="bits-switch"
-                      checked={features.privacyBlur}
-                      onCheckedChange={(checked) => void setFeature("privacyBlur", checked)}
-                      aria-label="Privacy Blur"
-                    >
-                      <Switch.Thumb class="bits-switch-thumb" />
-                    </Switch.Root>
-                  </div>
-
-                  <div class="setting-item">
-                    <div class="setting-item-info">
-                      <span class="setting-item-label">Focus Mode</span>
-                      <p class="setting-item-desc">Samarkan nama dan pratinjau per baris daftar chat (satu baris terbuka saat hover); percakapan yang terbuka tetap terbaca.</p>
-                    </div>
-                    <Switch.Root
-                      class="bits-switch"
-                      checked={features.focusMode}
-                      onCheckedChange={(checked) => void setFeature("focusMode", checked)}
-                      aria-label="Focus Mode"
-                    >
-                      <Switch.Thumb class="bits-switch-thumb" />
-                    </Switch.Root>
-                  </div>
-
-                  <div class="setting-item">
-                    <div class="setting-item-info">
-                      <span class="setting-item-label">Sembunyikan Status Bisu</span>
-                      <p class="setting-item-desc">Hapus bagian "Muted updates" dari panel Status WhatsApp (eksperimental, bergantung markup WA).</p>
-                    </div>
-                    <Switch.Root
-                      class="bits-switch"
-                      checked={features.hideMutedStatus}
-                      onCheckedChange={(checked) => void setFeature("hideMutedStatus", checked)}
-                      aria-label="Sembunyikan status bisu"
-                    >
-                      <Switch.Thumb class="bits-switch-thumb" />
-                    </Switch.Root>
-                  </div>
-
-                  <div class="setting-item">
-                    <div class="setting-item-info">
-                      <span class="setting-item-label">WebRTC Shield</span>
-                      <p class="setting-item-desc">Samarkan alamat IP host/srflx pada kandidat ICE lokal (eksperimental, bisa mengganggu panggilan).</p>
-                    </div>
-                    <Switch.Root
-                      class="bits-switch"
-                      checked={features.webRTCShield}
-                      onCheckedChange={(checked) => void setFeature("webRTCShield", checked)}
-                      aria-label="WebRTC Shield"
-                    >
-                      <Switch.Thumb class="bits-switch-thumb" />
-                    </Switch.Root>
-                  </div>
-
-                  <div class="setting-item">
-                    <div class="setting-item-info">
-                      <span class="setting-item-label">Matikan Akselerasi GPU</span>
-                      <p class="setting-item-desc">Jalankan WebView2 tanpa GPU (--disable-gpu) bila tampilan bermasalah; profil perlu dimulai ulang.</p>
-                    </div>
-                    <Switch.Root
-                      class="bits-switch"
-                      checked={features.disableGpu}
-                      onCheckedChange={(checked) => void setFeature("disableGpu", checked)}
-                      aria-label="Matikan akselerasi GPU"
-                    >
-                      <Switch.Thumb class="bits-switch-thumb" />
-                    </Switch.Root>
-                  </div>
-
-                  <div class="setting-item">
-                    <div class="setting-item-info">
-                      <span class="setting-item-label">Satu Proses per Situs</span>
-                      <p class="setting-item-desc">Pakai --process-per-site untuk menurunkan pemakaian memori beberapa profil; profil perlu dimulai ulang.</p>
-                    </div>
-                    <Switch.Root
-                      class="bits-switch"
-                      checked={features.processPerSite}
-                      onCheckedChange={(checked) => void setFeature("processPerSite", checked)}
-                      aria-label="Satu proses per situs"
-                    >
-                      <Switch.Thumb class="bits-switch-thumb" />
-                    </Switch.Root>
-                  </div>
-
-                  <div class="setting-item">
-                    <div class="setting-item-info">
-                      <span class="setting-item-label">Shortcut Global Tampilkan Jendela</span>
-                      <p class="setting-item-desc">Contoh: <code>CmdOrCtrl+Shift+W</code>. Kosongkan untuk menonaktifkan.</p>
-                    </div>
-                    <input
-                      class="modal-input"
-                      type="text"
-                      aria-label="Shortcut global tampilkan jendela"
-                      value={features.showShortcut}
-                      placeholder="CmdOrCtrl+Shift+W"
-                      onchange={(e) => void setTextFeature("showShortcut", e.currentTarget.value)}
-                    />
-                  </div>
-
-                  <div class="setting-item">
-                    <div class="setting-item-info">
-                      <span class="setting-item-label">Proxy WebView2</span>
-                      <p class="setting-item-desc">Kosongkan untuk proxy sistem. Format: <code>host:port</code>, <code>http://host:port</code>, atau <code>socks5://host:port</code>; restart profil agar berlaku.</p>
-                    </div>
-                    <input
-                      class="modal-input"
-                      type="text"
-                      aria-label="Proxy WebView2"
-                      value={features.proxy}
-                      placeholder="socks5://127.0.0.1:1080"
-                      onchange={(e) => void setTextFeature("proxy", e.currentTarget.value)}
-                    />
-                  </div>
-
-                  <div class="setting-item">
-                    <div class="setting-item-info">
-                      <span class="setting-item-label">Bersihkan Cache Lama Otomatis</span>
-                      <p class="setting-item-desc">Hapus berkas cache lebih dari 30 hari saat aplikasi dibuka; data login, cookie, dan IndexedDB tidak disentuh.</p>
-                    </div>
-                    <Switch.Root
-                      class="bits-switch"
-                      checked={features.autoCleanupCache}
-                      onCheckedChange={(checked) => void setFeature("autoCleanupCache", checked)}
-                      aria-label="Bersihkan cache lama otomatis"
-                    >
-                      <Switch.Thumb class="bits-switch-thumb" />
-                    </Switch.Root>
-                  </div>
-                </div>
-              </section>
-
               <section class="settings-section">
                 <header class="settings-section-head">
                   <div>
@@ -2003,13 +1494,22 @@
 
                   <div class="setting-item">
                     <div class="setting-item-info">
-                      <span class="setting-item-label">Bersihkan Cache Profil</span>
-                      <p class="setting-item-desc">Hapus cache media &amp; skrip profil aktif tanpa logout. Ukuran cache: {formatCacheBytes(cacheBytes)}.</p>
+                      <span class="setting-item-label">Ukuran cache semua profil</span>
+                      <p class="setting-item-desc" role="status">{cacheBytes === undefined ? "Hitung ruang yang digunakan di disk." : formatBytes(cacheBytes)}</p>
+                    </div>
+                    <button class="btn btn-secondary btn-xs" type="button" disabled={busy || measuringCache} onclick={measureCache}>
+                      {measuringCache ? "Menghitung…" : "Hitung ukuran"}
+                    </button>
+                  </div>
+                  <div class="setting-item">
+                    <div class="setting-item-info">
+                      <span class="setting-item-label">Bersihkan cache profil aktif</span>
+                      <p class="setting-item-desc">Hapus cache media dan skrip tanpa keluar dari akun.</p>
                     </div>
                     <button
                       class="btn btn-secondary btn-xs"
                       type="button"
-                      disabled={busy || !active}
+                      disabled={busy || !active || measuringCache}
                       onclick={clearCache}
                     >
                       {pending === "cache" ? "Membersihkan…" : "Bersihkan Cache"}
@@ -2041,7 +1541,9 @@
         </Tabs.Root>
 
         <div class="modal-footer">
-          {#if settingsMessage}
+          {#if error}
+            <span class="modal-status-msg settings-error" role="alert">{error}</span>
+          {:else if settingsMessage}
             <div class="modal-status-msg success" role="status">
               <CircleCheck size={14} strokeWidth={2} />
               <span>{settingsMessage}</span>

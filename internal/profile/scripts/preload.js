@@ -1,23 +1,6 @@
-// --- features.js ---
-(() => {
-  if (window.__workspaceApplyFeatures) return;
-  window.__workspaceFeatures = window.__workspaceFeatures || {};
-  const listeners = window.__workspaceFeatureListeners = window.__workspaceFeatureListeners || [];
-  window.__workspaceApplyFeatures = (next) => {
-    Object.assign(window.__workspaceFeatures, next || {});
-    for (const listener of listeners.slice()) {
-      try {
-        listener(window.__workspaceFeatures);
-      } catch (error) {
-        console.error('[Workspace features]', error);
-      }
-    }
-  };
-})();
-
 // --- passive_events.js ---
 (() => {
-  if (location.origin !== 'https://web.whatsapp.com') return;
+  if (location.origin !== 'https://web.whatsapp.com' || globalThis.__workspaceSafeMode) return;
 
   const native = EventTarget.prototype.addEventListener;
   // Idempotent: this preload may be loaded by more than one document/iframe.
@@ -226,27 +209,58 @@
 // --- appearance.js ---
 (() => {
   if (location.origin !== 'https://web.whatsapp.com') return;
-  const config = window.__workspaceAppearance || { theme: 'system', privacyBlur: false, focusMode: false };
+  const config = window.__workspaceAppearance || { theme: 'system' };
 
   const systemTheme = window.matchMedia('(prefers-color-scheme: dark)');
   let themeContext;
   let themeObserver;
   let themeTimer;
   let searchTimer;
+  const checkedFibers = new WeakSet();
+
+  const findFiber = (element) => {
+    for (const key of Object.keys(element)) {
+      if (
+        key.startsWith('__reactFiber$') ||
+        key.startsWith('__reactInternalInstance$') ||
+        key.startsWith('__reactContainer$')
+      ) {
+        return element[key];
+      }
+    }
+    return null;
+  };
+
+  const findThemeContextIn = (element) => {
+    for (let fiber = findFiber(element); fiber && !checkedFibers.has(fiber); fiber = fiber.return) {
+      checkedFibers.add(fiber);
+      const value = (fiber.memoizedProps || fiber.pendingProps)?.value;
+      if (typeof value?.setTheme === 'function' && typeof value?.setSystemThemeMode === 'function') {
+        return value;
+      }
+    }
+  };
 
   // ThemeContext updates React, loads theme assets and persists WA preferences.
   // Writing storage alone leaves the already-rendered UI on its old theme.
-  const findThemeContext = () => {
-    const checked = new Set();
-    for (const element of document.querySelectorAll('*')) {
-      const key = Object.keys(element).find(key =>
-        ['__reactFiber$', '__reactInternalInstance$', '__reactContainer$'].some(prefix => key.startsWith(prefix)));
-      for (let fiber = key && element[key]; fiber && !checked.has(fiber); fiber = fiber.return) {
-        checked.add(fiber);
-        const value = (fiber.memoizedProps || fiber.pendingProps)?.value;
-        if (typeof value?.setTheme === 'function' && typeof value?.setSystemThemeMode === 'function') {
-          return value;
-        }
+  const findThemeContext = (roots) => {
+    if (!roots) {
+      for (const element of document.querySelectorAll('*')) {
+        const found = findThemeContextIn(element);
+        if (found) return found;
+      }
+      return;
+    }
+    for (const root of roots) {
+      if (!root || (root.nodeType !== 1 && root.nodeType !== 11)) continue;
+      if (root.nodeType === 1) {
+        const found = findThemeContextIn(root);
+        if (found) return found;
+      }
+      if (!root.querySelectorAll) continue;
+      for (const element of root.querySelectorAll('*')) {
+        const found = findThemeContextIn(element);
+        if (found) return found;
       }
     }
   };
@@ -261,7 +275,7 @@
 
   const syncTheme = () => {
     const wanted = config.theme === 'system' ? (systemTheme.matches ? 'dark' : 'light') : config.theme;
-    themeContext ||= findThemeContext();
+    if (!themeContext && !themeObserver) themeContext = findThemeContext();
     if (!themeContext || typeof window.require !== 'function') return false;
     let prefs;
     let reactDOM;
@@ -288,8 +302,13 @@
   const applyTheme = () => {
     try {
       if (syncTheme() || themeObserver || !document.documentElement) return;
-      themeObserver = new MutationObserver(() => {
+      themeObserver = new MutationObserver((mutations) => {
         if (searchTimer) return;
+        for (const mutation of mutations) {
+          themeContext ||= findThemeContext(mutation.addedNodes);
+          if (themeContext) break;
+        }
+        if (!themeContext) return;
         // Timers also run in background profiles, unlike animation frames.
         searchTimer = setTimeout(() => {
           searchTimer = null;
@@ -313,100 +332,13 @@
     if (config.theme === 'system') applyTheme();
   });
 
-  const STYLE_ID = '__workspace_privacy_blur';
-  // #pane-side holds the chat list with names and message previews, #main's
-  // header the open chat's name. Each part reveals itself on hover, so the
-  // window can be shared without showing who wrote what.
-  const blurCSS = `
-html.__workspace-blur #pane-side,
-html.__workspace-blur #side header,
-html.__workspace-blur #main header { filter: blur(7px); transition: filter .12s ease-out; }
-html.__workspace-blur #pane-side:hover,
-html.__workspace-blur #side header:hover,
-html.__workspace-blur #main header:hover { filter: none; }
-html.__workspace-blur-fallback #app { filter: blur(12px); transition: filter .12s ease-out; }
-html.__workspace-blur-fallback #app:hover { filter: none; }`;
-
-  const applyBlur = (on) => {
-    const root = document.documentElement;
-    if (!root) return;
-    root.classList.toggle('__workspace-blur', Boolean(on));
-    if (!on) root.classList.remove('__workspace-blur-fallback');
-    let style = document.getElementById(STYLE_ID);
-    if (!on) {
-      style?.remove();
-      return;
-    }
-    if (!style) {
-      style = document.createElement('style');
-      style.id = STYLE_ID;
-      (document.head || root).appendChild(style);
-    }
-    style.textContent = blurCSS;
-  };
-
-  const FOCUS_STYLE_ID = '__workspace_focus_mode';
-  // Focus mode masks names and previews in the chat list row by row (hover
-  // reveals one), while the open conversation stays readable.
-  const focusCSS = `
-html.__workspace-focus #pane-side [role="listitem"] { filter: blur(6px); transition: filter .12s ease-out; }
-html.__workspace-focus #pane-side [role="listitem"]:hover { filter: none; }`;
-
-  const applyFocus = (on) => {
-    const root = document.documentElement;
-    if (!root) return;
-    root.classList.toggle('__workspace-focus', Boolean(on));
-    let style = document.getElementById(FOCUS_STYLE_ID);
-    if (!on) {
-      style?.remove();
-      return;
-    }
-    if (!style) {
-      style = document.createElement('style');
-      style.id = FOCUS_STYLE_ID;
-      (document.head || root).appendChild(style);
-    }
-    style.textContent = focusCSS;
-  };
-
   const apply = (next) => {
     Object.assign(config, next || {});
     applyTheme();
-    applyBlur(config.privacyBlur);
-    applyFocus(config.focusMode);
-  };
-
-  // 'pending' means there is no signed-in UI yet, so nothing is exposed.
-  window.__workspaceBlurState = () => {
-    if (!config.privacyBlur) return 'off';
-    const pane = document.querySelector('#pane-side');
-    if (!pane) return document.querySelector('#main') ? 'drift' : 'pending';
-    const filtered = getComputedStyle(pane).filter;
-    return filtered && filtered !== 'none' ? 'ok' : 'drift';
-  };
-  // Fail closed: when WhatsApp's layout moved, the whole app blurs instead of
-  // pretending the previews are hidden.
-  window.__workspaceBlurFallback = () => {
-    document.documentElement?.classList.add('__workspace-blur-fallback');
-    return true;
   };
   window.__workspaceApplyAppearance = apply;
 
-  const start = () => {
-    applyBlur(config.privacyBlur);
-    applyFocus(config.focusMode);
-    applyTheme();
-    // WhatsApp rewrites <html>'s class as it switches its own theme; keep ours.
-    new MutationObserver(() => {
-      if (config.privacyBlur && !document.documentElement.classList.contains('__workspace-blur')) {
-        applyBlur(true);
-      }
-      if (config.focusMode && !document.documentElement.classList.contains('__workspace-focus')) {
-        applyFocus(true);
-      }
-    }).observe(document.documentElement, { attributes: true, attributeFilter: ['class'] });
-  };
-
+  const start = () => applyTheme();
   if (document.documentElement) start();
   else document.addEventListener('DOMContentLoaded', start, { once: true });
 })();
@@ -1125,6 +1057,9 @@ html.__workspace-focus #pane-side [role="listitem"]:hover { filter: none; }`;
   // chats with unread messages, so nothing of a conversation is read here.
   const chatList = '#pane-side, [data-testid="chat-list"], [role="grid"][aria-label]';
   let last = -1;
+  let headObserver;
+  let listObserver;
+  let headTarget;
 
   const count = () => {
     const match = /\(\s*([\d.,\s]+)\s*\)/.exec(document.title);
@@ -1134,27 +1069,54 @@ html.__workspace-focus #pane-side [role="listitem"]:hover { filter: none; }`;
   };
 
   const report = () => {
-    if (!document.querySelector(chatList)) return;
+    if (!document.querySelector(chatList)) return false;
     const unread = count();
-    if (unread === last) return;
+    if (unread === last) return true;
     last = unread;
     window.mygo.call('ProfileBridge.SetUnread', unread).catch((error) => {
       console.error('Jumlah pesan belum dibaca gagal dikirim', error);
     });
+    return true;
   };
 
-  // Polling catches every title rewrite, including the ones WhatsApp makes in
-  // a hidden window where focus events never fire.
-  setInterval(report, 2000);
-  document.addEventListener('DOMContentLoaded', report);
-  window.addEventListener('load', report);
-  report();
+  // While signed out there is no chat list to observe. Watch mutations only
+  // until it appears, then rely on title changes; both fire in hidden windows.
+  const watchChatList = () => {
+    if (listObserver || document.querySelector(chatList) || !document.documentElement) return;
+    listObserver = new MutationObserver(() => {
+      if (!document.querySelector(chatList)) return;
+      listObserver?.disconnect();
+      listObserver = null;
+      report();
+    });
+    listObserver.observe(document.body || document.documentElement, { childList: true, subtree: true });
+  };
+
+  const watchTitle = () => {
+    const head = document.head;
+    if (!head || head === headTarget) return;
+    headObserver?.disconnect();
+    headTarget = head;
+    headObserver = new MutationObserver(() => {
+      if (!report()) watchChatList();
+    });
+    headObserver.observe(head, { childList: true, subtree: true, characterData: true });
+  };
+
+  const check = () => {
+    watchTitle();
+    if (!report()) watchChatList();
+  };
+
+  check();
+  document.addEventListener('DOMContentLoaded', check);
+  window.addEventListener('load', check);
 })();
 
 // --- ctrl_arrow_nav.js ---
 (() => {
   if (location.origin !== 'https://web.whatsapp.com' || window !== window.top) return;
-  if (window.__workspaceFeatures?.safeMode) return;
+  if (window.__workspaceSafeMode === true) return;
   if (window.__workspaceCtrlArrowNav) return;
   window.__workspaceCtrlArrowNav = true;
 
@@ -1178,7 +1140,7 @@ html.__workspace-focus #pane-side [role="listitem"]:hover { filter: none; }`;
 // --- linked_device.js ---
 (() => {
   if (location.origin !== 'https://web.whatsapp.com' || window !== window.top) return;
-  if (window.__workspaceFeatures?.safeMode) return;
+  if (window.__workspaceSafeMode === true) return;
 
   // WhatsApp Web builds the linked-device name from WAWebBrowserInfo, whose
   // default export returns {os, name, version, ua}. The phone renders an
@@ -1241,250 +1203,10 @@ html.__workspace-focus #pane-side [role="listitem"]:hover { filter: none; }`;
   hook();
 })();
 
-// --- undo_send.js ---
-(() => {
-  if (location.origin !== 'https://web.whatsapp.com' || window !== window.top) return;
-  if (window.__workspaceUndoSendInstalled) return;
-  window.__workspaceUndoSendInstalled = true;
-
-  const SEND_DELAY_MS = 5000;
-  let pending = null;
-  const enabled = () => window.__workspaceFeatures?.undoSend === true && window.__workspaceFeatures?.safeMode !== true;
-
-  const composerOf = (node) => {
-    const element = node && (node.nodeType === 1 ? node : node.parentElement);
-    if (!element || typeof element.closest !== 'function') return null;
-    return element.closest('[contenteditable="true"][data-tab]') || element.closest('[contenteditable="true"]');
-  };
-
-  const sendButton = () => {
-    const direct = document.querySelector('[data-testid="send"]') ||
-      document.querySelector('button[aria-label="Send"]') ||
-      document.querySelector('button[aria-label="Kirim"]');
-    if (direct) return direct;
-    for (const icon of document.querySelectorAll('span[data-icon="send"], span[data-icon="send-light"]')) {
-      const button = icon.closest && icon.closest('button');
-      if (button) return button;
-    }
-    return null;
-  };
-
-  const clearToast = (item) => {
-    if (item && item.toast && item.toast.parentNode) item.toast.parentNode.removeChild(item.toast);
-  };
-
-  const cancel = () => {
-    if (!pending) return;
-    clearTimeout(pending.timer);
-    clearToast(pending);
-    pending = null;
-  };
-
-  window.__workspaceFeatureListeners?.push(() => {
-    if (!enabled()) cancel();
-  });
-
-  const sendNow = () => {
-    const item = pending;
-    if (!item) return;
-    // The draft changed or the composer went away while waiting: never send
-    // whatever text happens to be there now.
-    if (!item.composer.isConnected || (item.composer.textContent || '').trim() !== item.text) {
-      cancel();
-      return;
-    }
-    clearTimeout(item.timer);
-    clearToast(item);
-    pending = null;
-    const button = sendButton();
-    if (button) {
-      button.click();
-      return;
-    }
-    const fallback = new KeyboardEvent('keydown', {
-      key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true,
-    });
-    // Marked so our capture listener lets this replay reach WhatsApp.
-    fallback.__workspaceUndoFlush = true;
-    item.target.dispatchEvent(fallback);
-  };
-
-  const showToast = () => {
-    const toast = document.createElement('div');
-    toast.setAttribute('data-workspace-undo-send', '');
-    toast.style.cssText = [
-      'position:fixed', 'left:50%', 'bottom:24px', 'transform:translateX(-50%)',
-      'z-index:99999', 'display:flex', 'align-items:center', 'gap:12px',
-      'padding:8px 12px', 'border-radius:8px', 'font:13px/1.4 system-ui, sans-serif',
-      'background:rgba(17,27,33,0.94)', 'color:#e9edef', 'box-shadow:0 4px 16px rgba(0,0,0,0.35)',
-    ].join(';');
-    const text = document.createElement('span');
-    text.textContent = 'Pesan akan dikirim…';
-    const undo = document.createElement('button');
-    undo.type = 'button';
-    undo.textContent = 'Batalkan';
-    undo.style.cssText = 'background:transparent;border:0;color:#00a884;font:inherit;font-weight:600;cursor:pointer;padding:0';
-    undo.addEventListener('click', cancel);
-    toast.appendChild(text);
-    toast.appendChild(undo);
-    if (document.body) document.body.appendChild(toast);
-    return toast;
-  };
-
-  document.addEventListener('keydown', (event) => {
-    if (event.__workspaceUndoFlush) return;
-    if (!enabled()) return;
-    if (event.key !== 'Enter' || event.shiftKey || event.altKey || event.metaKey || event.ctrlKey || event.isComposing) return;
-    const composer = composerOf(event.target);
-    if (!composer) return;
-    if (pending) {
-      // A second Enter sends at once.
-      event.preventDefault();
-      event.stopImmediatePropagation();
-      sendNow();
-      return;
-    }
-    const text = (composer.textContent || '').trim();
-    if (!text) return;
-    event.preventDefault();
-    event.stopImmediatePropagation();
-    pending = {
-      timer: setTimeout(sendNow, SEND_DELAY_MS),
-      target: event.target,
-      composer,
-      text,
-      toast: showToast(),
-    };
-  }, true);
-
-  // Clicking WhatsApp's own send button before the timer fires counts as a
-  // manual send: drop the pending timer so it cannot send a newer draft.
-  document.addEventListener('click', (event) => {
-    if (!pending) return;
-    const button = sendButton();
-    if (!button) return;
-    const node = event.target;
-    if (node === button || (button.contains && button.contains(node))) cancel();
-  }, true);
-
-  window.addEventListener('pagehide', cancel);
-})();
-
-// --- status_cleanup.js ---
-(() => {
-  if (location.origin !== 'https://web.whatsapp.com' || window !== window.top) return;
-  if (window.__workspaceStatusCleanup) return;
-  window.__workspaceStatusCleanup = true;
-
-  const hidden = new Set();
-  const labels = /^(muted updates|pembaruan dibisukan|pembaruan bisu)$/i;
-  let timer;
-
-  const apply = () => {
-    const on = window.__workspaceFeatures?.hideMutedStatus === true && window.__workspaceFeatures?.safeMode !== true;
-    if (!on) {
-      for (const node of hidden) {
-        node.style.removeProperty('display');
-        node.removeAttribute('data-workspace-hidden-muted');
-      }
-      hidden.clear();
-      return;
-    }
-    for (const node of document.querySelectorAll('[aria-label], [data-testid], h1, h2, h3, h4')) {
-      if (node.hasAttribute?.('data-workspace-hidden-muted')) continue;
-      const label = (node.getAttribute('aria-label') || node.textContent || '').trim();
-      if (label.length > 40 || !labels.test(label)) continue;
-      const target = node.closest('section') || node.parentElement || node;
-      if (!target) continue;
-      target.setAttribute('data-workspace-hidden-muted', '');
-      target.style.setProperty('display', 'none', 'important');
-      hidden.add(target);
-    }
-  };
-
-  const schedule = () => {
-    clearTimeout(timer);
-    timer = setTimeout(apply, 150);
-  };
-  const observer = new MutationObserver(schedule);
-  const start = () => {
-    apply();
-    observer.observe(document.body || document.documentElement, { childList: true, subtree: true });
-  };
-  window.__workspaceFeatureListeners?.push(apply);
-  if (document.body) start();
-  else document.addEventListener('DOMContentLoaded', start, { once: true });
-})();
-
-// --- webrtc_shield.js ---
-(() => {
-  if (location.origin !== 'https://web.whatsapp.com' || window !== window.top) return;
-  if (window.__workspaceWebRTCShield) return;
-  window.__workspaceWebRTCShield = true;
-  const Native = window.RTCPeerConnection || window.webkitRTCPeerConnection;
-  if (!Native) return;
-
-  const enabled = () => window.__workspaceFeatures?.webRTCShield === true && window.__workspaceFeatures?.safeMode !== true;
-
-  const maskCandidate = (candidate) => {
-    const raw = typeof candidate === 'string' ? candidate : candidate?.candidate;
-    if (typeof raw !== 'string' || !/\btyp\s+(host|srflx)\b/.test(raw)) return candidate;
-    const masked = raw
-      .replace(/\b(?:\d{1,3}\.){3}\d{1,3}\b/g, '0.0.0.0')
-      .replace(/\b[0-9a-fA-F]{0,4}(?::[0-9a-fA-F]{0,4}){2,7}\b/g, '::');
-    return typeof candidate === 'string' ? masked : { ...candidate, candidate: masked };
-  };
-
-  const wrapEvent = (event) => {
-    if (!enabled() || !event || !event.candidate) return event;
-    return new Proxy(event, {
-      get(target, prop) {
-        if (prop === 'candidate') return maskCandidate(target.candidate);
-        const value = Reflect.get(target, prop, target);
-        return typeof value === 'function' ? value.bind(target) : value;
-      },
-    });
-  };
-
-  function Shielded(...args) {
-    const pc = new Native(...args);
-    let onice = null;
-    try {
-      Object.defineProperty(pc, 'onicecandidate', {
-        configurable: true,
-        get() { return onice; },
-        set(fn) {
-          onice = typeof fn === 'function'
-            ? function (event) { return fn.call(this, wrapEvent(event)); }
-            : fn;
-        },
-      });
-    } catch (error) { /* keep the native property */ }
-    const addEventListener = pc.addEventListener.bind(pc);
-    pc.addEventListener = function (type, listener, options) {
-      if (type === 'icecandidate' && typeof listener === 'function') {
-        const wrapped = function (event) { return listener.call(this, wrapEvent(event)); };
-        return addEventListener(type, wrapped, options);
-      }
-      return addEventListener(type, listener, options);
-    };
-    const addIceCandidate = pc.addIceCandidate.bind(pc);
-    pc.addIceCandidate = function (candidate, ...rest) {
-      return addIceCandidate(enabled() && candidate ? maskCandidate(candidate) : candidate, ...rest);
-    };
-    return pc;
-  }
-  Shielded.prototype = Native.prototype;
-  for (const key of ['generateCertificate']) {
-    if (key in Native) Shielded[key] = Native[key];
-  }
-  window.RTCPeerConnection = Shielded;
-  if (window.webkitRTCPeerConnection === Native) window.webkitRTCPeerConnection = Shielded;
-})();
-
 // --- connection_watchdog.js ---
 (() => {
   if (location.origin !== 'https://web.whatsapp.com' || window !== window.top) return;
+  if (window.__workspaceSafeMode === true) return;
   if (window.__workspaceConnectionWatchdog) return;
   window.__workspaceConnectionWatchdog = true;
 
@@ -1534,7 +1256,12 @@ html.__workspace-focus #pane-side [role="listitem"]:hover { filter: none; }`;
   };
 
   const check = () => {
-    if (window.__workspaceFeatures?.safeMode) return;
+    if (window.__workspaceSafeMode === true) {
+      clearTimeout(timer);
+      timer = null;
+      clearToast();
+      return;
+    }
     if (!connecting()) {
       failures = 0;
       clearTimeout(timer);
@@ -1550,12 +1277,14 @@ html.__workspace-focus #pane-side [role="listitem"]:hover { filter: none; }`;
       timer = null;
       return;
     }
-    if (timer) return;
+    // Connecting is normal during boot and pairing. Reloading there can
+    // restart the same handshake every five seconds, indefinitely.
+    if (timer || !document.querySelector('#pane-side')) return;
     const delay = RETRY_DELAYS[Math.min(failures, RETRY_DELAYS.length - 1)];
     failures++;
     timer = setTimeout(() => {
       timer = null;
-      if (navigator.onLine !== false && connecting()) location.reload();
+      if (!window.__workspaceSafeMode && navigator.onLine !== false && document.querySelector('#pane-side') && connecting()) location.reload();
     }, delay);
   };
 
@@ -1566,57 +1295,84 @@ html.__workspace-focus #pane-side [role="listitem"]:hover { filter: none; }`;
   check();
 })();
 
-// --- compact_chat_list.js ---
-(() => {
-  if (location.origin !== 'https://web.whatsapp.com' || window !== window.top) return;
-  if (window.__workspaceCompactChatHooked) return;
-  window.__workspaceCompactChatHooked = true;
-  const style = document.createElement('style');
-  style.textContent = 'html[data-wg-compact] #side { width: 280px !important; min-width: 280px !important; max-width: 280px !important; flex: 0 0 280px !important; }';
-  const mount = () => {
-    if (!style.isConnected && document.head) document.head.appendChild(style);
-    const apply = (on) => {
-      if (on) document.documentElement.setAttribute('data-wg-compact', '');
-      else document.documentElement.removeAttribute('data-wg-compact');
-    };
-    const prev = window.__workspaceApplyFeatures;
-    const applyFrom = (f) => apply(f?.compactChatList === true && f?.safeMode !== true);
-    if (!window.__workspaceApplyFeaturesHooked) {
-      window.__workspaceApplyFeaturesHooked = true;
-      window.__workspaceApplyFeatures = (f) => {
-        window.__workspaceFeatures = f;
-        applyFrom(f);
-        prev?.(f);
-      };
-    }
-    applyFrom(window.__workspaceFeatures);
-  };
-  if (document.head) mount();
-  else document.addEventListener('DOMContentLoaded', mount, { once: true });
-})();
-
 // --- active_chat.js ---
 (() => {
   if (location.origin !== 'https://web.whatsapp.com' || window !== window.top) return;
   if (window.__workspaceActiveChat) return;
   window.__workspaceActiveChat = true;
-  let last = '';
-  const send = (name) => {
-    if (name === last) return;
-    last = name;
-    window.mygo?.call('ProfileBridge.SetActiveChat', name).catch(() => {});
+
+  let lastChat = '';
+  let lastWaitingKey = '';
+  let main = null;
+  let mainObserver = null;
+  let timer = null;
+
+  const send = (method, ...args) => {
+    window.mygo?.call(method, ...args).catch(() => {});
   };
+
   const report = () => {
     const header = document.querySelector('#main header');
-    if (!header) { send(''); return; }
-    const node = header.querySelector('[dir="auto"]');
-    const text = (node?.textContent || header.getAttribute('aria-label') || '').trim().split('\n')[0].slice(0, 80);
-    send(text);
+    if (!header) {
+      if (lastChat !== '') {
+        lastChat = '';
+        send('ProfileBridge.SetActiveChat', '');
+      }
+      return;
+    }
+    const titleNode = header.querySelector('[dir="auto"]');
+    const chat = (titleNode?.textContent || header.getAttribute('aria-label') || '').trim().split('\n')[0].slice(0, 80);
+    if (chat !== lastChat) {
+      lastChat = chat;
+      send('ProfileBridge.SetActiveChat', chat);
+    }
+    if (!chat) return;
+    const msgs = document.querySelectorAll('#main .message-in, #main .message-out');
+    if (!msgs.length) return;
+    const waiting = msgs[msgs.length - 1].classList.contains('message-out');
+    const key = chat + '\u0000' + (waiting ? '1' : '0');
+    if (key === lastWaitingKey) return;
+    lastWaitingKey = key;
+    send('ProfileBridge.SetWaiting', chat, waiting);
   };
-  setInterval(report, 2000);
-  document.addEventListener('DOMContentLoaded', report);
-  window.addEventListener('load', report);
-  report();
+
+  const scheduleReport = () => {
+    if (timer) return;
+    timer = setTimeout(() => {
+      timer = null;
+      report();
+    }, 500);
+  };
+
+  const watchMain = () => {
+    const current = document.querySelector('#main');
+    if (current === main) return;
+    mainObserver?.disconnect();
+    main = current;
+    if (main) {
+      mainObserver = new MutationObserver(scheduleReport);
+      mainObserver.observe(main, {
+        childList: true,
+        subtree: true,
+        characterData: true,
+        attributes: true,
+        attributeFilter: ['class', 'aria-label'],
+      });
+    }
+    scheduleReport();
+  };
+
+  const start = () => {
+    const shell = document.body || document.documentElement;
+    if (!shell) return;
+    watchMain();
+    new MutationObserver(() => {
+      if (!main || !main.isConnected) watchMain();
+    }).observe(shell, { childList: true, subtree: true });
+  };
+
+  if (document.body) start();
+  else document.addEventListener('DOMContentLoaded', start, { once: true });
 })();
 
 // --- waiting_and_export.js ---
@@ -1624,25 +1380,6 @@ html.__workspace-focus #pane-side [role="listitem"]:hover { filter: none; }`;
   if (location.origin !== 'https://web.whatsapp.com' || window !== window.top) return;
   if (window.__workspaceWaitingExportHooked) return;
   window.__workspaceWaitingExportHooked = true;
-
-  let lastKey = '';
-  const reportWaiting = () => {
-    const header = document.querySelector('#main header');
-    if (!header) return;
-    const titleNode = header.querySelector('[dir="auto"]');
-    const chat = (titleNode?.textContent || '').trim().split('\n')[0].slice(0, 80);
-    if (!chat) return;
-    const msgs = document.querySelectorAll('#main .message-in, #main .message-out');
-    if (!msgs.length) return;
-    const last = msgs[msgs.length - 1];
-    const waiting = last.classList.contains('message-out');
-    const key = chat + '\u0000' + (waiting ? '1' : '0');
-    if (key === lastKey) return;
-    lastKey = key;
-    window.mygo?.call('ProfileBridge.SetWaiting', chat, waiting).catch(() => {});
-  };
-  setInterval(reportWaiting, 3000);
-  document.addEventListener('DOMContentLoaded', reportWaiting);
 
   const scrapeActiveChat = () => {
     const header = document.querySelector('#main header');

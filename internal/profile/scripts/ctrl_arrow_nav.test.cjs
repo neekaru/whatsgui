@@ -4,7 +4,7 @@ const vm = require('node:vm');
 
 const script = require('./section.cjs').load('ctrl_arrow_nav.js');
 
-function install({ composer = true } = {}) {
+function install({ composer = true, safeMode = false } = {}) {
   const handlers = [];
   const calls = [];
   const selection = {
@@ -12,7 +12,7 @@ function install({ composer = true } = {}) {
     anchorNode: { nodeType: 1, closest: (selector) => (composer && selector === '[contenteditable="true"]' ? {} : null) },
     modify: (...args) => calls.push(args),
   };
-  const window = { getSelection: () => selection };
+  const window = { getSelection: () => selection, __workspaceSafeMode: safeMode };
   window.top = window;
   const document = { addEventListener: (type, fn, capture) => handlers.push({ type, fn, capture }) };
   vm.runInNewContext(script, {
@@ -41,6 +41,13 @@ test('ctrl+arrow in the composer uses visual word movement', () => {
   assert.equal(result.prevented, true);
   assert.equal(result.stopped, true);
   assert.deepEqual(p.calls, [['move', 'right', 'word']]);
+});
+
+test('safe mode leaves Ctrl+Arrow alone', () => {
+  const p = install({ safeMode: true });
+  const result = p.keydown({ ctrlKey: true, shiftKey: false, key: 'ArrowRight', altKey: false, metaKey: false });
+  assert.equal(result.prevented, false);
+  assert.deepEqual(p.calls, []);
 });
 
 test('shift extends and non-composer keystrokes pass through', () => {

@@ -18,11 +18,15 @@ type storedState struct {
 	DeletedIDs []string `json:"deletedIds,omitempty"`
 }
 
-// cleanupDeleted runs under mu. Deleted tabs never become live tabs again merely
-// because an antivirus/indexer or a previous WebView2 process still owns a file.
+// cleanupDeleted removes queued profile data off the workspace lock. Deleted
+// tabs never become live tabs again merely because a previous process still
+// owns a file.
 func (w *Workspace) cleanupDeleted() error {
+	w.mu.Lock()
+	ids := slices.Clone(w.deletedIDs)
+	w.mu.Unlock()
 	var failures []error
-	for _, id := range slices.Clone(w.deletedIDs) {
+	for _, id := range ids {
 		var err error
 		for _, dir := range w.profileDataDirs(id) {
 			err = errors.Join(err, removeProfile(dir, profileName(id)))
@@ -31,12 +35,19 @@ func (w *Workspace) cleanupDeleted() error {
 			failures = append(failures, fmt.Errorf("data profil %s: %w", id, err))
 			continue
 		}
+		w.mu.Lock()
+		if !slices.Contains(w.deletedIDs, id) {
+			w.mu.Unlock()
+			continue
+		}
 		previous := w.deletedIDs
 		w.deletedIDs = slices.DeleteFunc(slices.Clone(previous), func(deleted string) bool { return deleted == id })
 		if err := w.save(w.data); err != nil {
 			w.deletedIDs = previous
+			w.mu.Unlock()
 			return err
 		}
+		w.mu.Unlock()
 	}
 	return errors.Join(failures...)
 }
